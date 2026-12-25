@@ -1,0 +1,33 @@
+#!/bin/sh
+# Lanes sets each account's BROWSER to this script, so every link that the
+# account's Claude Code opens (the sign-in page, MCP sign-ins, links) goes to
+# the browser chosen for that account.
+#
+#   LANES_BROWSER_BUNDLE_ID  the browser, e.g. com.apple.Safari. Empty: the Mac's default browser.
+#   LANES_BROWSER_PROFILE    a Chrome-family profile folder, e.g. "Profile 1". Optional.
+#
+# Only web links go to the chosen browser. Other links (file://, mailto:) are handed
+# to macOS as Claude Code would without this script. Anything else is ignored, so a
+# string can never be taken as an option of `open`.
+
+for url in "$@"; do
+  case "$url" in
+    http://*|https://*)
+      if [ -n "$LANES_BROWSER_BUNDLE_ID" ] && [ -n "$LANES_BROWSER_PROFILE" ]; then
+        # -n lets Chrome-family browsers receive the profile argument even when
+        # they're already running; the new copy hands the link over and quits.
+        /usr/bin/open -n -b "$LANES_BROWSER_BUNDLE_ID" --args \
+          --profile-directory="$LANES_BROWSER_PROFILE" "$url"
+      elif [ -n "$LANES_BROWSER_BUNDLE_ID" ]; then
+        /usr/bin/open -b "$LANES_BROWSER_BUNDLE_ID" "$url"
+      else
+        /usr/bin/open "$url"
+      fi
+      ;;
+    file://*|mailto:*)
+      /usr/bin/open "$url"
+      ;;
+    *)
+      ;;
+  esac
+done

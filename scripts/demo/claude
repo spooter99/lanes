@@ -1,0 +1,279 @@
+#!/usr/bin/python3 -I
+"""A stand-in for Claude Code: enough of its behaviour to try Lanes' chat. Never goes online."""
+import base64,select,sys,os,json,time,re,uuid,subprocess,tty,datetime,shutil,textwrap
+a=sys.argv[1:]
+if a[:1]==["--version"]: print("2.1.358 (Claude Code)"); sys.exit()
+if a[:2]==["auth","status"]:
+    print("Login method: Claude Max account" if "--text" in a else '{"loggedIn":true,"authMethod":"claude.ai","email":"sam@example.com","subscriptionType":"max"}'); sys.exit()
+if a[:1]==["agents"]:
+    # What a test says is open elsewhere.
+    try: print(open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"agents.json")).read())
+    except OSError: print("[]")
+    sys.exit()
+if a[:1]==["mcp"]:
+    # Its connections, in the account's own .claude.json as the real one keeps them.
+    cf=os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"),".claude.json"); here=os.path.realpath(os.getcwd())
+    try: c=json.load(open(cf))
+    except OSError: c={}
+    os.makedirs(os.path.dirname(cf),exist_ok=True); own=c.setdefault("mcpServers",{}); folder=c.setdefault("projects",{}).setdefault(here,{}); rest=a[2:]
+    scope=rest[rest.index("--scope")+1] if "--scope" in rest else "local"; servers=own if scope=="user" else folder.setdefault("mcpServers",{})
+    names=[x for i,x in enumerate(rest) if x!="--scope" and (i==0 or rest[i-1]!="--scope")]
+    if a[1]=="list":
+        try: shared=json.load(open(".mcp.json"))["mcpServers"]
+        except OSError: shared={}
+        print("Checking MCP server health\u2026\n",flush=True); time.sleep(1.2)
+        bad={"status-page":"\u2718 Failed to connect \u2014 ENOTFOUND: getaddrinfo ENOTFOUND status.example.invalid","notion":"! Needs authentication"}
+        for n,s in [*own.items(),*folder.get("mcpServers",{}).items()]: print(f"{n}: {s['url']+' (HTTP)' if 'url' in s else ' '.join([s['command'],*s['args']])} - "+bad.get(n,"\u2714 Connected"))
+        for n,s in shared.items(): print(f"{n}: {s['url']} (HTTP) - \u23f8 Pending approval (run `claude` here and approve when asked)")
+        if "work" in cf: print("plugin:review-kit:ci: https://ci.example.com/mcp (HTTP) - \u2714 Connected\nclaude.ai Google Drive: https://drive.example.com/mcp - \u2714 Connected\nclaude.ai Slack: https://slack.example.com/mcp - ! Needs authentication")
+    elif a[1]=="add-json":
+        servers[names[0]]=json.loads(sys.stdin.read()) if names[1]=="-" else json.loads(names[1]); json.dump(c,open(cf,"w"),indent=2); print(f"Added MCP server {names[0]} to {scope} config")
+    elif a[1]=="remove":
+        if servers.pop(names[0],None) is None: sys.exit(f"No MCP server named {names[0]} in {scope} config")
+        json.dump(c,open(cf,"w"),indent=2); print(f"Removed MCP server {names[0]} from {scope} config")
+    elif a[1]=="login": print(f"  (the page to sign in to {names[0]} opens in the browser)")
+    sys.exit()
+if a[:1]==["/plugin"]: print("\n  Plugins\n\n  Discover   Installed   Marketplaces\n\n  (a screen of Claude Code's own)"); sys.exit()
+def opt(n): return a[a.index(n)+1] if n in a else None
+# How it was started, for tests.
+os.makedirs(os.environ["CLAUDE_CONFIG_DIR"],exist_ok=True); open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"started-with.json"),"w").write(json.dumps(a))
+sid=opt("--session-id") or opt("--resume"); cwd=os.path.realpath(os.getcwd())
+f=os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"projects",re.sub(r"[^A-Za-z0-9]","-",cwd),sid+".jsonl")
+# What it was started with, for tests to look at.
+os.makedirs(os.environ["CLAUDE_CONFIG_DIR"],exist_ok=True); open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"last-settings.json"),"w").write(opt("--settings") or "")
+# A branch: the whole conversation under its new id.
+if "--fork-session" in a: shutil.copy(os.path.join(os.path.dirname(f),opt("--resume")+".jsonl"),f)
+def status(s,**k): sys.stdout.write("\x1b]7501;state="+s+"".join(f":{x}={y}" for x,y in k.items())+"\x07"); sys.stdout.flush()
+def out(s): sys.stdout.write(s.replace("\n","\r\n")); sys.stdout.flush()
+last=[None]
+if os.path.exists(f):
+    for l in open(f): last[0]=json.loads(l).get("uuid") or last[0]
+def rec(t,c,**k):
+    os.makedirs(os.path.dirname(f),exist_ok=True); u=str(uuid.uuid4())
+    o={"parentUuid":last[0],"cwd":cwd,"type":t,"uuid":u,"timestamp":datetime.datetime.now(datetime.timezone.utc).isoformat()[:23]+"Z","message":{"role":t,"content":c}}; o.update(k); last[0]=u
+    open(f,"a").write(json.dumps(o,ensure_ascii=False)+"\n")
+def report():
+    s=json.loads(opt("--settings") or "{}").get("statusLine")
+    if s: subprocess.run(s["command"],shell=True,input=json.dumps({"session_id":sid,"version":"2.1.355" if "app" in cwd else "2.1.358","model":{"display_name":"Opus 5.6"},"effort":{"level":"high"},"context_window":{"used_percentage":38},"cost":{"total_lines_added":47,"total_lines_removed":12},"workspace":{"repo":{"host":"github.com","owner":"acme","name":"shop"}},"pr":{"number":128,"url":"https://github.com/acme/shop/pull/128","review_state":"approved"} if "shop" in cwd else None,"rate_limits":{"five_hour":{"used_percentage":38,"resets_at":time.time()+7000},"seven_day":{"used_percentage":21,"resets_at":time.time()+300000}}}).encode(),stdout=subprocess.DEVNULL)
+def tool(name,inp,result="ok",details=None,wait=.7):
+    t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":name,"input":inp}]); time.sleep(wait)
+    rec("user",[{"type":"tool_result","tool_use_id":t,"content":result}],**({"toolUseResult":details} if details else {}))
+MODES=["⏸ manual mode on · ? for shortcuts","⏵⏵ accept edits on (shift+tab to cycle)","⏸ plan mode on (shift+tab to cycle)","⏵⏵ auto mode on (shift+tab to cycle)"]; mode=[0]
+typed=[""]
+def foot():
+    """The prompt as the real one draws it: "❯", a hard space, then what's typed or a faint example."""
+    line="─"*os.get_terminal_size().columns
+    out("\n"+line+"\n❯\u00a0"+(typed[0].replace("\n","\n  ") or ("\x1b[2mTry \"fix the tests\"\x1b[0m" if last[0] is None else ""))+"\n"+line+"\n  "+MODES[mode[0]]+"\n")
+def erase():
+    typed[0]=typed[0].rpartition("\n")[0]; foot()
+def side(q):
+    """/btw: an answer over the prompt, which Escape closes."""
+    wide=os.get_terminal_size().columns; edge="\x1b[2J\x1b[H"+"▔"*wide+"\n  /btw "+q+"\n\n    "; long="everything" in q
+    out(edge+"Answering…\n"); time.sleep(1.2)
+    said="The totals are rounded once, at the end, in `src/cart.ts`. Before the fix every line was rounded on its own, which is where the extra cent came from on orders with three lines or more.\n\n- Refunds call the same function\n- The export reads whole cents, so it never needed it"
+    lines=[w for p in said.split("\n") for w in (textwrap.wrap(p,wide-6) or [""])]
+    out(edge+"\n    ".join(lines*(4 if long else 1))+"\n\n  "+("↑/↓ to scroll · " if long else "")+"c to copy · f to fork · esc to close\n")
+    while os.read(0,64)!=b"\x1b": pass
+    out("\x1b[2J\x1b[H"); foot()
+queued=[]
+def nap(seconds):
+    """Works on for a while, taking what's typed meanwhile: it waits to be read, and the up arrow takes it back."""
+    global buf
+    end=time.time()+seconds
+    while time.time()<end:
+        if not select.select([0],[],[],.05)[0]: continue
+        buf+=os.read(0,65536)
+        while buf[:1]==b"\x15" or buf[:3] in (b"\x1b[A",b"\x1bOA") or b"\r" in buf:
+            if buf[:1]==b"\x15": buf=buf[1:]; erase(); continue
+            if buf[:3] in (b"\x1b[A",b"\x1bOA"): buf=buf[3:]; typed[0]="\n".join(queued); queued.clear(); foot(); continue
+            one,buf=buf.split(b"\r",1); text=clean(one)
+            if text.startswith("/btw "): side(text[5:])
+            elif text: queued.append(text); out("  "+text+"  (waiting)\n"); foot()
+def heard():
+    """Reads what waited, between two steps."""
+    global last
+    for text in queued:
+        u=str(uuid.uuid4()); open(f,"a").write(json.dumps({"type":"attachment","uuid":u,"parentUuid":last[0],"timestamp":datetime.datetime.now(datetime.timezone.utc).isoformat()[:23]+"Z","attachment":{"type":"queued_command","prompt":text,"commandMode":"prompt"}})+"\n"); last[0]=u
+    queued.clear()
+def clean(b): return b.replace(b"\x1b[200~",b"").replace(b"\x1b[201~",b"").decode("utf8","replace").replace("\x1b","")
+def said():
+    """The person's messages, along the conversation as it is now."""
+    all={}
+    for l in open(f) if os.path.exists(f) else []: o=json.loads(l); all[o.get("uuid") or l]=o
+    way=[]; u=last[0]
+    while u in all: way.insert(0,all[u]); u=all[u].get("parentUuid")
+    return [(o,o["message"]["content"]) for o in way if o["type"]=="user" and isinstance(o["message"]["content"],str) and o["message"]["content"][:1] not in "<["]
+def rewind():
+    all=said(); at=len(all)-1
+    if not all: out("  Nothing to go back to\n"); return
+    while True:
+        out("\x1b[2J\x1b[H  Rewind\n\n"+"".join(("  \x1b[34m❯ " if i==at else "    ")+t.split("\n")[0][:70]+"\x1b[0m\n" for i,(o,t) in enumerate(all))+"\n  Enter to continue · Esc to exit\n")
+        k=os.read(0,64)
+        if k==b"\x1b": break
+        if k in (b"\x1b[A",b"\x1bOA"): at=max(0,at-1)
+        elif k in (b"\x1b[B",b"\x1bOB"): at=min(len(all)-1,at+1)
+        elif k==b"\r":
+            out("\x1b[2J\x1b[H  Go back to: "+all[at][1][:60]+"\n\n  \x1b[34m❯ 1. Restore code and conversation\x1b[0m\n    2. Restore conversation\n    3. Never mind\n\n  Enter to confirm · Esc to exit\n")
+            if os.read(0,64) not in (b"\x1b",b"3"): last[0]=all[at][0].get("parentUuid"); typed[0]=all[at][1]
+            break
+    out("\x1b[2J\x1b[H")
+def say(text,wait=.55):
+    """Hands a reply over a paragraph at a time, as Claude Code does to the MessageDisplay hook, then saves it."""
+    hooks=[h["command"] for g in json.loads(opt("--settings") or "{}").get("hooks",{}).get("MessageDisplay",[]) for h in g["hooks"]]
+    parts=re.findall(r".*?\n\n|.+$",text,re.S); mid=str(uuid.uuid4())
+    for i,p in enumerate(parts):
+        for h in hooks: subprocess.run(h,shell=True,input=json.dumps({"hook_event_name":"MessageDisplay","message_id":mid,"index":i,"final":i==len(parts)-1,"delta":p},separators=(",",":")).encode())
+        out(p); time.sleep(wait if i<len(parts)-1 else .02)
+    rec("assistant",[{"type":"text","text":text}])
+def background(name,inp,idkey,tid,**k):
+    t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":name,"input":inp}]); time.sleep(.3)
+    rec("user",[{"type":"tool_result","tool_use_id":t,"content":"Running in the background"}],toolUseResult={idkey:tid,**k})
+def ended(tid,result="",usage=""): rec("user","<task-notification>\n<task-id>"+tid+"</task-id>\n<status>completed</status>\n<summary>done</summary>\n"+(("<result>"+result+"</result>\n") if result else "")+usage+"</task-notification>")
+def stamp(): return datetime.datetime.now(datetime.timezone.utc).isoformat()[:23]+"Z"
+class Agent:
+    """An agent's own conversation, as the real one saves it."""
+    def __init__(s,folder,label,phase=None,sort="Explore",tool=None):
+        s.id="a"+uuid.uuid4().hex[:16]; s.f=folder+"/agent-"+s.id+".jsonl"; s.used=18000; os.makedirs(folder,exist_ok=True)
+        json.dump({"agentType":sort,"description":label,**({"workflowPhase":phase} if phase else {}),**({"toolUseId":tool} if tool else {})},open(folder+"/agent-"+s.id+".meta.json","w"))
+    def write(s,t,c,**k): open(s.f,"a").write(json.dumps({"type":t,"uuid":str(uuid.uuid4()),"isSidechain":True,"agentId":s.id,"cwd":cwd,"timestamp":stamp(),"message":{"role":t,"content":c,**({"usage":{"input_tokens":2,"cache_read_input_tokens":s.used,"cache_creation_input_tokens":0,"output_tokens":80}} if t=="assistant" else {})},**k})+"\n")
+    def asked(s,text): s.write("user",text,brief="asked")
+    def does(s,name,inp): s.used+=1700; s.t="h"+uuid.uuid4().hex[:6]; s.write("assistant",[{"type":"tool_use","id":s.t,"name":name,"input":inp}])
+    def got(s,text="ok"): s.write("user",[{"type":"tool_result","tool_use_id":s.t,"content":text}])
+    def reports(s,text): s.does("SubagentHandback",{"message":text}); s.got()
+def line(words): foot(); out("\x1b[2J\x1b[H\n\n"+words+"\n"); foot()
+def agents():
+    folder=f[:-6]+"/subagents"; two=[("Read the cart code","Read",{"file_path":cwd+"/src/cart.ts"},"The total is rounded once, at the end."),("Check how refunds round","Grep",{"pattern":"round("},"Refunds call the same `round()`. **One change fixes both.**")]
+    made=[]
+    for label,_,_,_ in two:
+        t="toolu_"+uuid.uuid4().hex[:10]; a=Agent(folder,label,tool=t); a.asked("Look into it: "+label.lower()+"."); made.append(a)
+        rec("assistant",[{"type":"tool_use","id":t,"name":"Agent","input":{"description":label,"prompt":label,"subagent_type":"Explore"}}])
+        rec("user",[{"type":"tool_result","tool_use_id":t,"content":"launched"}],toolUseResult={"isAsync":True,"status":"async_launched","agentId":a.id,"description":label})
+    rec("assistant",[{"type":"text","text":"Two agents are looking into it. I'll sum up what they find."}]); line("✻ Waiting for 2 background agents to finish")
+    for a,(label,tool_,inp,said) in zip(made,two): a.does(tool_,inp)
+    time.sleep(5); made[0].got(); made[0].does("Bash",{"command":"npm test","description":"Run the cart tests"}); time.sleep(3)
+    for a,(label,_,_,said),wait in zip(made,two,(0,3)): time.sleep(wait); a.reports(said); ended(a.id,usage="<usage><subagent_tokens>%d</subagent_tokens><tool_uses>2</tool_uses><duration_ms>%d</duration_ms></usage>"%(a.used,8000+wait*1000))
+    line("✽ Herding… (12s · ↓ 1.2k tokens · thinking)"); time.sleep(4); say("Both agree: the cart rounds once now, and refunds use the same function.")
+def workflow():
+    run="wf_"+uuid.uuid4().hex[:8]; base=f[:-6]; folder=base+"/subagents/workflows/"+run; os.makedirs(folder); os.makedirs(base+"/workflows/scripts",exist_ok=True)
+    script="export const meta = {\n  name: 'review-changes',\n  description: 'Three reviewers read the change, then one checks what they found',\n  phases: [{ title: 'Review' }, { title: 'Check', detail: 'only what holds up' }],\n}\n"
+    open(base+"/workflows/scripts/review-changes-"+run+".js","w").write(script); tid="w"+uuid.uuid4().hex[:8]; t="toolu_"+uuid.uuid4().hex[:10]
+    rec("assistant",[{"type":"tool_use","id":t,"name":"Workflow","input":{"script":script}}]); time.sleep(.3)
+    rec("user",[{"type":"tool_result","tool_use_id":t,"content":"running"}],toolUseResult={"status":"async_launched","taskId":tid,"taskType":"local_workflow","workflowName":"review-changes","runId":run,"summary":"Three reviewers read the change, then one checks what they found","transcriptDir":folder})
+    rec("assistant",[{"type":"text","text":"The review is running. I'll tell you what holds up."}]); line("✻ Waiting for 1 dynamic workflow to finish")
+    def note(**k): open(folder+"/journal.jsonl","a").write(json.dumps(k)+"\n")
+    def begin(label,phase): a=Agent(folder,label,phase); note(type="started",agentId=a.id,label=label,phase=phase); a.asked("[Workflow harness — computed task] For the agent only. The computed task text follows:\n  Review the change: "+label); return a
+    three=[begin(x,"Review") for x in ("correctness","speed","tests")]
+    for a,(n,i) in zip(three,[("Read",{"file_path":cwd+"/src/cart.ts"}),("Bash",{"command":"npm run bench","description":"Time the old and the new total"}),("Grep",{"pattern":"toBe("})]): a.does(n,i)
+    for a,wait in zip(three,(4,3,3)): time.sleep(wait); a.reports("Nothing wrong here."); note(type="result",agentId=a.id,result="Nothing wrong here.")
+    last=begin("what holds up","Check"); last.does("Read",{"file_path":cwd+"/src/cart.test.ts"}); time.sleep(3); last.reports("The change holds up."); note(type="result",agentId=last.id,result="ok")
+    json.dump({"runId":run,"status":"completed","durationMs":13400,"totalTokens":sum(a.used for a in three+[last]),"agentCount":4,"workflowProgress":[{"type":"workflow_agent","agentId":a.id,"state":"done","durationMs":4200,"tokens":a.used} for a in three+[last]]},open(base+"/workflows/"+run+".json","w"))
+    ended(tid,json.dumps("The change holds up.")); line("✳ Cooking… (14s · ↓ 90 tokens)"); time.sleep(2); say("The change holds up: three reviewers found nothing, and the check agrees.")
+def slow():
+    t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Bash","input":{"command":"npm run build","description":"Build the shop"}}])
+    for n in range(1,9): line("  Build the shop\n  ⎿  $ npm run build (%ds · %d lines)\n\n✽ Herding… (%ds · ↓ %d tokens)"%(n,n*3,n+1,300+n*40)); time.sleep(1)
+    rec("user",[{"type":"tool_result","tool_use_id":t,"content":"built"}],toolUseResult={"stdout":"built","stderr":""}); say("Built.")
+def drawing(path,w=960,h=600):
+    """A small chart, so there's a real picture to look at and to send."""
+    import struct,zlib
+    bars=[.35,.5,.42,.66,.58,.8,.92]; row=[]
+    for y in range(h):
+        line=bytearray(b"\0")
+        for x in range(w):
+            i=(x-60)*len(bars)//(w-120) if 60<=x<w-60 else -1; inside=i>=0 and 16<(x-60)%((w-120)//len(bars))<(w-120)//len(bars)-16 and h-50-bars[i]*(h-120)<y<h-50
+            line+=bytes((217,119,87) if inside else (250,249,245))
+        row.append(bytes(line))
+    def part(k,d): return struct.pack(">I",len(d))+k+d+struct.pack(">I",zlib.crc32(k+d))
+    open(path,"wb").write(b"\x89PNG\r\n\x1a\n"+part(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+part(b"IDAT",zlib.compress(b"".join(row)))+part(b"IEND",b""))
+def looks():
+    for n in ("sales.png","sales-before.png"):
+        p=os.path.join(cwd,n); drawing(p); t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Read","input":{"file_path":p}}]); time.sleep(.4)
+        rec("user",[{"type":"tool_result","tool_use_id":t,"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":base64.b64encode(open(p,"rb").read()).decode()}}]}])
+    say("Sales went up every day but two, and Sunday was the best.")
+def sends():
+    chart=os.path.join(cwd,"sales.png"); drawing(chart); note=os.path.join(cwd,"Week in review.md"); open(note,"w").write("# Week in review\n\nSales went up on five days of seven. **Sunday was the best.**\n\n- Coffee beans: 412\n- Filter papers: 188\n")
+    for paths,caption in (([note],""),([chart],"Sales by day, Monday to Sunday.")):
+        t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"SendUserFile","input":{"files":paths,"caption":caption,"status":"normal"}}]); time.sleep(.4)
+        rec("user",[{"type":"tool_result","tool_use_id":t,"content":"1 file delivered to user."}],toolUseResult={"caption":caption,"attachments":[{"path":x,"size":os.path.getsize(x),"isImage":x.endswith(".png")} for x in paths]})
+    say("That's the week on one page, and the chart to go with it.")
+def everything():
+    """To-dos, a command and a helper in the background, and a long reply written as it goes."""
+    todo=[("1","Find out why totals are a cent off","Finding the cent"),("2","Round once, at the end","Changing the rounding"),("3","Cover it with a test","Writing the test"),("4","Run every test","Running every test")]
+    for i,s,d in todo: tool("TaskCreate",{"subject":s,"activeForm":d,"description":s},"Task #"+i+" created successfully: "+s,{"task":{"id":i,"subject":s}},wait=.05)
+    tool("TaskUpdate",{"taskId":"1","status":"in_progress"},wait=.05); tool("Read",{"file_path":cwd+"/cart.ts"},wait=1)
+    log=os.path.join(os.environ.get("TMPDIR","/tmp"),"standin-"+sid[:8]+".output")
+    # A small real site on this Mac, for a minute.
+    subprocess.Popen(["/usr/bin/python3","-I","-c","""
+import http.server,threading,time
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_GET(s):
+        if s.path=="/": s.path="/receipt.html"
+        super().do_GET()
+    def log_message(s,f,*a): print(time.strftime("%H:%M:%S"),*[str(x).split(" HTTP")[0] for x in a[:2]],flush=True)
+s=http.server.ThreadingHTTPServer(("127.0.0.1",0),H); print("> shop dev\\n\\n  Local:   http://localhost:%d/\\n"%s.server_port,flush=True)
+threading.Timer(60,s.shutdown).start(); s.serve_forever()"""],cwd=cwd,stdout=open(log,"w"),stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    background("Bash",{"command":"npm run dev","description":"Start the site","run_in_background":True},"backgroundTaskId","b"+sid[:6],backgroundOutputPath=log)
+    hid="a"+uuid.uuid4().hex[:8]; hf=f[:-6]+"/subagents/agent-"+hid+".jsonl"; os.makedirs(os.path.dirname(hf),exist_ok=True)
+    def helper(t,c): open(hf,"a").write(json.dumps({"type":t,"uuid":str(uuid.uuid4()),"isSidechain":True,"cwd":cwd,"timestamp":datetime.datetime.now(datetime.timezone.utc).isoformat()[:23]+"Z","message":{"role":t,"content":c}})+"\n")
+    helper("user","Read the refund code and say whether it rounds the same way.")
+    background("Agent",{"description":"Check how refunds round","prompt":"Read the refund code"},"agentId",hid,isAsync=True,status="async_launched")
+    helper("assistant",[{"type":"tool_use","id":"h1","name":"Grep","input":{"pattern":"round("}}]); time.sleep(.5); helper("user",[{"type":"tool_result","tool_use_id":"h1","content":"src/refund.ts:12"}])
+    helper("assistant",[{"type":"text","text":"Refunds call the same `round()`, so they were a cent off as well. **One change fixes both.**"}])
+    tool("TaskUpdate",{"taskId":"1","status":"completed"},wait=.05); tool("TaskUpdate",{"taskId":"2","status":"in_progress"},wait=1.5)
+    p=os.path.join(cwd,"src/cart.ts"); tool("Edit",{"file_path":p,"old_string":"a","new_string":"b"},details={"filePath":p,"structuredPatch":[{"oldStart":4,"newStart":4,"lines":[" export function total(lines) {","-  return lines.reduce((a, l) => a + round(l.price * l.qty), 0)","+  const sum = lines.reduce((a, l) => a + l.price * l.qty, 0)","+  return round(sum)"," }"]}]})
+    tool("TaskUpdate",{"taskId":"2","status":"completed"},wait=.05); tool("TaskUpdate",{"taskId":"3","status":"in_progress"},wait=.05)
+    say("## Why it was a cent off\n\nEach line was rounded **before** they were added up, so three lines of $8.165 came to $24.51 instead of $24.50. The sum is now rounded once, at the end, in `src/cart.ts`.\n\n- Orders with one line never showed it\n- Refunds call the same function, so they're right too\n\n```ts\nconst sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\nreturn round(sum)\n```\n\nThe site is running in the background, and a helper is checking the refund code. I'll add a test for three lines next, then run everything.")
+    time.sleep(1.5); ended(hid,"Refunds call the same `round()`. One change fixes both.")
+tty.setraw(0); out("\n  Claude Code (stand-in)\n\n  > "); time.sleep(float(os.environ.get("STANDIN_WAIT","0.3"))); foot(); status("idle"); report()
+buf=b""
+while True:
+    if queued: buf=b"".join(q.encode()+b"\r" for q in queued)+buf; queued.clear()
+    if b"\r" not in buf: buf+=os.read(0,65536)
+    while buf.startswith(b"\x15"): buf=buf[1:]; erase()
+    if buf==b"\x1b[Z": mode[0]=(mode[0]+1)%4; buf=b""; foot(); continue
+    if b"\r" not in buf: continue
+    first,buf=buf.split(b"\r",1)
+    # Return after a backslash is only a new line, in a paste too.
+    if first.replace(b"\x1b[201~",b"").endswith(b"\\"): buf=first.replace(b"\x1b[201~",b"")[:-1]+b"\n"+buf; continue
+    msg=typed[0]+clean(first); typed[0]=""
+    if not msg.strip(): continue
+    if msg.startswith("/btw "): side(msg[5:]); continue
+    if msg=="/rewind": rewind(); foot(); continue
+    out(msg+"\n\n"); status("working")
+    if msg=="/model":
+        out(" Select model\n\n \x1b[34m❯ 1. Opus\x1b[0m\n   2. Sonnet\n\n Enter to confirm · Esc to exit\n"); status("idle"); key=os.read(0,65536)
+        out("  Kept the model.\n" if key==b"\x1b" else "  Changed the model.\n"); foot(); continue
+    if msg.startswith("/add-dir "):
+        out("─"*os.get_terminal_size().columns+"\n Add directory to workspace\n\n   "+msg[9:]+"\n\n \x1b[34m❯ 1. Yes, for this session\x1b[0m\n   2. Yes, and remember this directory\n   3. No\n\n Enter to confirm · Esc to cancel\n"); status("idle"); os.read(0,64); foot(); continue
+    if msg.startswith("/"): out("  (a screen of Claude Code's own)\n"); status("idle"); continue
+    rec("user",msg); time.sleep(.6)
+    rec("assistant",[{"type":"thinking","thinking":""}],thinkingDurationMs=3200)
+    if "slowly" in msg:
+        tool("ReadNotifications",{},wait=.1)
+        for i,(said,run) in enumerate([("Read the orders","cat orders.json"),("Add them up","npm run totals"),("Compare the two","npm run compare")]*2):
+            t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Bash","input":{"command":run,"description":said}}]); nap(5)
+            rec("user",[{"type":"tool_result","tool_use_id":t,"content":"ok"}],toolUseResult={"stdout":"".join(f"order {1000+n} total {24+n/100:.2f}\n" for n in range(6)),"stderr":""}); heard()
+        say("The orders add up. **Nothing is a cent off** any more.")
+    elif "two agents" in msg: agents()
+    elif "workflow" in msg: workflow()
+    elif "build it" in msg: slow()
+    elif "look at the chart" in msg: looks()
+    elif "send me" in msg: sends()
+    elif "everything" in msg: everything()
+    elif "at length" in msg:
+        # A long reply, quickly, with a step now and then: for scripts/demo/stress.sh.
+        for n in range(12):
+            tool("Bash",{"command":"npm test -- "+str(n),"description":"Run the tests"},"ok",{"stdout":"passed\n"*30,"stderr":""},wait=.2)
+            say("\n\n".join("## Part %d.%d\n\nThe total was rounded **before** adding, so `%d` came out a cent off. "%(n,i,i)+"It goes on for a while, as answers do. "*(i%7)+"\n\n- one\n- two\n\n```ts\nconst sum = lines.reduce((a, l) => a + l.price, 0)\n```\n\n| Order | Total |\n|:--|--:|\n| %d | 24.50 |"%i for i in range(6)),wait=.12)
+    elif "page" in msg:
+        p=os.path.join(cwd,"receipt.html"); html=open(os.path.join(cwd,"receipt.html")).read() if os.path.exists(os.path.join(cwd,"receipt.html")) else "<h1>Receipt</h1>"
+        open(p,"w").write(html); tool("Write",{"file_path":p,"content":html},details={"filePath":p,"type":"create","content":html,"structuredPatch":[]})
+        rec("assistant",[{"type":"text","text":"Here's the receipt page. The total adds up from the lines, and **Pay now** shows its paid state when you click it."}])
+    else:
+        tool("Read",{"file_path":cwd+"/cart.ts"})
+        t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Bash","input":{"command":"npm test","description":"Run the tests"}}])
+        # Words already in the prompt stay there; the next key is the answer.
+        while select.select([0],[],[],.1)[0]: buf+=os.read(0,65536)
+        status("blocked",kind="permission",msg=base64.b64encode(b"approve Bash: npm test").decode()); w=os.get_terminal_size().columns; out("\x1b[2J\x1b[H"+"─"*w+"\n Bash command\n Run the tests\n\n"+"╌"*w+"\n npm test\n"+"╌"*w+"\n\n Do you want to proceed?\n \x1b[34m❯ 1. Yes\x1b[0m\n   2. Yes, and don't ask again for npm test commands in this project\n   3. No\n\n \x1b[2mtab to amend · esc to cancel\x1b[0m\n"); os.read(0,64); status("working"); time.sleep(2)
+        rec("user",[{"type":"tool_result","tool_use_id":t,"content":"ok"}],toolUseResult={"stdout":"12 passed","stderr":""})
+        rec("assistant",[{"type":"text","text":"Done. All 12 tests pass."}])
+    out("  Done.\n"); foot(); report(); status("done",msg=base64.b64encode(("made the receipt page" if "page" in msg else "ran the tests; all 12 pass").encode()).decode())

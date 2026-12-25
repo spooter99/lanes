@@ -1,0 +1,12 @@
+name: Something's wrong
+description: Lanes did something it shouldn't, or didn't do something it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes: { label: What happened, description: "What you did, what you expected, and what you saw. Leave out emails and private paths." }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Versions, description: "Lanes, Claude Code and macOS (Lanes > Help > Report a Problem copies them)", placeholder: "Lanes 0.11.0, Claude Code 2.1.358, macOS 27.2" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Picture or log, description: Optional. Check it for anything private first. }

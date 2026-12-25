@@ -1,0 +1,25 @@
+#!/bin/sh
+# Lanes adds this as the status line of the sessions it starts.
+#
+# Claude Code sends every status line a short JSON report: the model, the
+# context used, and the account's 5-hour and weekly usage with their reset
+# times (documented at code.claude.com/docs/en/statusline). This script saves
+# that report where Lanes reads it, then runs your own status line, if the
+# account or project has one, so you still see yours.
+#
+#   LANES_STATUS_DIR    the folder for reports (set by Lanes for each session)
+#   LANES_SESSION_KEY   which session this is (set by Lanes)
+#   LANES_STATUS_CHAIN  your own status-line command, if any (set by Lanes)
+
+input=$(cat)
+
+if [ -n "$LANES_STATUS_DIR" ] && [ -d "$LANES_STATUS_DIR" ] && [ -n "$LANES_SESSION_KEY" ]; then
+  tmp="$LANES_STATUS_DIR/.$LANES_SESSION_KEY.$$"
+  if (umask 077; printf '%s' "$input" > "$tmp") 2>/dev/null; then
+    mv -f "$tmp" "$LANES_STATUS_DIR/$LANES_SESSION_KEY.json" 2>/dev/null
+  fi
+fi
+
+if [ -n "$LANES_STATUS_CHAIN" ]; then
+  printf '%s' "$input" | /bin/sh -c "$LANES_STATUS_CHAIN"
+fi

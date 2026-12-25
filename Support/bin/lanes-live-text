@@ -1,0 +1,22 @@
+#!/bin/sh
+# Lanes adds this to the sessions it starts, so its chat can show Claude's words
+# as they're written instead of all at once.
+#
+# Claude Code runs it each time it's about to display more of a reply (the
+# MessageDisplay hook, documented at code.claude.com/docs/en/hooks). It keeps the
+# reply under way in a private file that Lanes reads, and answers nothing, so
+# Claude Code goes on exactly as it would have. A new reply replaces the last one,
+# and Lanes deletes the file when the session stops.
+#
+#   LANES_LIVE_DIR     the folder for these files (set by Lanes for each session)
+#   LANES_SESSION_KEY  which session this is (set by Lanes)
+
+[ -n "$LANES_LIVE_DIR" ] && [ -d "$LANES_LIVE_DIR" ] && [ -n "$LANES_SESSION_KEY" ] || exit 0
+umask 077
+input=$(cat)
+file="$LANES_LIVE_DIR/$LANES_SESSION_KEY.jsonl"
+case $input in
+  *'"index":0,'*) printf '%s\n' "$input" > "$file" ;;
+  *) printf '%s\n' "$input" >> "$file" ;;
+esac 2>/dev/null
+exit 0

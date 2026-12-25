@@ -1,0 +1,27 @@
+# Lanes runs the official Claude Code, which changes almost daily. Every night this runs the tests
+# that use the real program (signed out, in throwaway folders) with its newest version, and opens
+# an issue if something Lanes relies on has changed.
+name: Newest Claude Code
+on:
+  schedule: [{ cron: "17 3 * * *" }]
+  workflow_dispatch:
+permissions: { contents: read, issues: write }
+jobs:
+  try:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the newest Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "CLAUDE_VERSION=$("$HOME/.local/bin/claude" --version)" >> "$GITHUB_ENV"
+      - run: make test
+      - name: Say so if it broke
+        if: failure()
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          title="Lanes' tests fail with Claude Code $CLAUDE_VERSION"
+          gh issue list --state open --search "$title in:title" --json number --jq length | grep -qx 0 || exit 0
+          gh issue create --title "$title" --body "The nightly run failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

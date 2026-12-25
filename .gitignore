@@ -1,0 +1,12 @@
+# Swift Package Manager and build output
+.build/
+.swiftpm/
+build/
+*.xcodeproj/
+DerivedData/
+
+# macOS
+.DS_Store
+
+# Local notes that must never be committed
+*.local.md

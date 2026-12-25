@@ -1,0 +1,49 @@
+# A tag such as v0.11.0 makes a release: the DMG, its checksum, and that version's notes from
+# CHANGELOG.md. It's signed and notarized when the repository has these secrets: DEVELOPER_ID_P12
+# (base64), DEVELOPER_ID_PASSWORD, SIGN_IDENTITY, NOTARY_APPLE_ID, NOTARY_TEAM_ID, NOTARY_PASSWORD.
+name: Release
+on: { push: { tags: ["v*"] } }
+permissions: { contents: write, id-token: write, attestations: write }
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env: { HAS_CERTIFICATE: "${{ secrets.DEVELOPER_ID_P12 != '' }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: The tag matches VERSION, and has notes
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "VERSION says $version, the tag says $GITHUB_REF_NAME" >&2; exit 1; }
+          awk -v v="## $version" '$0 ~ "^"v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has nothing for $version" >&2; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - run: make test
+      - name: Get the signing certificate ready
+        if: env.HAS_CERTIFICATE == 'true'
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          IDENTITY: ${{ secrets.SIGN_IDENTITY }}
+        run: |
+          chain="$RUNNER_TEMP/sign.keychain-db"; pass="$(uuidgen)"
+          security create-keychain -p "$pass" "$chain"
+          security set-keychain-settings -lut 3600 "$chain"
+          security unlock-keychain -p "$pass" "$chain"
+          printf %s "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$chain" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$chain" >/dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          xcrun notarytool store-credentials lanes --keychain "$chain" --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$NOTARY_PASSWORD"
+          { echo "SIGN_IDENTITY=$IDENTITY"; echo "NOTARY_PROFILE=lanes"; } >> "$GITHUB_ENV"
+      - run: make dmg
+      - run: cd build/release && shasum -a 256 "Lanes-$VERSION.dmg" > "Lanes-$VERSION.dmg.sha256"
+      # Proof that this file was built from this code, here: gh attestation verify <file> --repo …
+      - uses: actions/attest-build-provenance@v2
+        with: { subject-path: "build/release/Lanes-*.dmg" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" build/release/Lanes-"$VERSION".dmg build/release/Lanes-"$VERSION".dmg.sha256 --title "Lanes $VERSION" --notes-file notes.md

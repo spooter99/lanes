@@ -1,0 +1,9 @@
+name: An idea
+description: Something that would make Lanes better
+labels: [idea]
+body:
+  - type: textarea
+    attributes: { label: What would you like to do, description: "The thing you're trying to get done matters more than the feature." }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: How do you do it today }

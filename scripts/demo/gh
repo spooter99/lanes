@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+"""A stand-in for GitHub's gh: the checks of a made-up pull request. Never goes online."""
+import json,os,sys
+a=sys.argv[1:]
+say=os.path.expanduser("~/gh-says.txt")  # a test can say something else
+if a[:2]!=["pr","checks"]: sys.exit("not here")
+if os.path.exists(say): sys.exit(open(say).read())
+run="https://github.com/acme/shop/actions/runs/7/job/"
+print(json.dumps([{"name":n,"bucket":b,"workflow":w,"link":run+str(i)} for i,(n,b,w) in enumerate([("lint","pass","CI"),("typecheck","pass","CI"),("test (macos-15)","fail","CI"),("test (ubuntu-24.04)","pass","CI"),("build","pending","CI"),("deploy preview","skipping","Release")])]))
