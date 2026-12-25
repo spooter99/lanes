@@ -51,9 +51,12 @@ final class TestHome {
     }
 }
 
+/// GitHub's Macs have three cores and run every test at once: what takes a second here can take ten there.
+let patience = ProcessInfo.processInfo.environment["CI"] == nil ? 1.0 : 8
+
 @MainActor
 func wait(_ what: String, seconds: Double = 8, _ done: () -> Bool) async throws {
-    let end = Date().addingTimeInterval(seconds)
+    let end = Date().addingTimeInterval(seconds * patience)
     while !done() {
         guard Date() < end else { Issue.record("waited too long: \(what)"); throw CancellationError() }
         try await Task.sleep(nanoseconds: 40_000_000)
@@ -71,7 +74,7 @@ func words(_ model: AppModel, _ id: UUID) async -> [String] {
 /// Waits until the conversation holds this many messages, and Claude is done.
 @MainActor
 func answered(_ model: AppModel, _ id: UUID, _ count: Int, seconds: Double = 8) async throws {
-    let end = Date().addingTimeInterval(seconds)
+    let end = Date().addingTimeInterval(seconds * patience)
     while true {
         if model.isQuiet(id), await words(model, id).count >= count { return }
         guard Date() < end else { Issue.record("no answer: \(await words(model, id))"); throw CancellationError() }
