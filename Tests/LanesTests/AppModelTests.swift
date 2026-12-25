@@ -340,7 +340,8 @@ struct AppModelTests {
         let model = await home.open()
         let account = try await home.account(in: model)
         let check = Task { await model.refreshAuth(account) }
-        try await wait("checking") { model.status(account).checkingAuth }
+        // It lasts only a moment: looked for without a pause.
+        while !model.status(account).checkingAuth { await Task.yield() }
         var last = 0
         while model.status(account).checkingAuth { last += 1; model.statuses[account]?.browsersError = "\(last)"; try await Task.sleep(nanoseconds: 2_000_000) }
         await check.value
