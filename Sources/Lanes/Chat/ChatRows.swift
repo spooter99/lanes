@@ -339,41 +339,36 @@ private struct StepsRow: View {
             if earlier > 0 {
                 let summary = ChatEntry.summary(Array(steps.prefix(earlier)))
                 if detail == .summary {
-                    EarlierSteps(words: summary, changes: Self.changes(steps), open: unfolded, help: unfolded ? "Hide the steps" : "Show the steps") { chat.toggleStep(id) }
+                    EarlierSteps(words: summary, changes: Self.changes(steps), pictures: unfolded ? [] : Self.pictures(steps), open: unfolded, help: unfolded ? "Hide the steps" : "Show the steps", chat: chat) { chat.toggleStep(id) }
                 } else {
-                    EarlierSteps(words: unfolded ? "Hide \(earlier) earlier steps" : "\(earlier) earlier steps", open: unfolded, help: summary) { chat.toggleStep(id) }
+                    EarlierSteps(words: unfolded ? "Hide \(earlier) earlier steps" : "\(earlier) earlier steps", pictures: unfolded ? [] : Self.pictures(steps.prefix(earlier)), open: unfolded, help: summary, chat: chat) { chat.toggleStep(id) }
                 }
             }
-            ForEach(Self.together(unfolded ? steps[...] : steps[earlier...]), id: \.first!.id) { items in
-                let item = items[0]
-                if Self.isPictureRead(item) { SeenPictures(items: items, chat: chat) } else {
-                switch item.body {
-                case .tool(let call) where call.kind == .helper: AgentStep(call: call, chat: chat).padding(.vertical, 2)
-                case .tool(let call) where call.kind == .workflow: WorkflowCard(call: call, chat: chat).padding(.vertical, 2)
-                case .tool(let call): StepRow(id: item.id, call: call, open: chat.isOpen(item.id, detail), folder: folder, chat: chat).equatable()
-                case .thinking(let seconds):
-                    Text("Thought for \(ShortDuration.words(seconds ?? 0))").font(.system(size: 13)).foregroundStyle(Theme.inkTertiary).frame(height: StepRow.height)
-                default: EmptyView()
-                }
-                // A screenshot, or whatever else a tool showed Claude.
-                if case .tool(let call) = item.body, call.picture != nil { SeenPictures(items: [item], chat: chat) }
-                }
+            ForEach(StepRun.together(unfolded ? steps[...] : steps[earlier...]), id: \.first!.id) { run in
+                if run.count > 1 {
+                    let id = "run-" + run[0].id, open = chat.isOpen(id, detail)
+                    EarlierSteps(words: ChatEntry.summary(run), pictures: open ? [] : Self.pictures(run), quiet: false, open: open, help: open ? "Hide the steps" : "Show the steps", chat: chat) { chat.toggleStep(id) }
+                    if open { VStack(alignment: .leading, spacing: 0) { ForEach(run) { step($0) } }.padding(.leading, 14) }
+                } else { step(run[0]) }
             }
         }
         // The rows' own air: the first line of text above and below sits as close as the next step would.
         .padding(.vertical, -2)
     }
 
-    /// Claude read a picture, and what it saw is here.
-    private static func isPictureRead(_ item: ChatItem) -> Bool {
-        if case .tool(let call) = item.body { return call.kind == .read && call.picture != nil } else { return false }
+    @ViewBuilder private func step(_ item: ChatItem) -> some View {
+        switch item.body {
+        case .tool(let call) where call.kind == .helper: AgentStep(call: call, chat: chat).padding(.vertical, 2)
+        case .tool(let call) where call.kind == .workflow: WorkflowCard(call: call, chat: chat).padding(.vertical, 2)
+        case .tool(let call): StepRow(id: item.id, call: call, open: chat.isOpen(item.id, detail), folder: folder, chat: chat).equatable()
+        case .thinking(let seconds):
+            Text("Thought for \(ShortDuration.words(seconds ?? 0))").font(.system(size: 13)).foregroundStyle(Theme.inkTertiary).frame(height: StepRow.height)
+        default: EmptyView()
+        }
     }
 
-    /// Pictures read one after the other sit side by side; everything else is on its own.
-    private static func together(_ steps: ArraySlice<ChatItem>) -> [[ChatItem]] {
-        steps.reduce(into: []) { groups, item in
-            if isPictureRead(item), let last = groups.last?.last, isPictureRead(last) { groups[groups.count - 1].append(item) } else { groups.append([item]) }
-        }
+    private static func pictures(_ steps: some Sequence<ChatItem>) -> [ToolCall] {
+        steps.compactMap { if case .tool(let call) = $0.body, call.picture != nil { return call } else { return nil } }
     }
 
     private static func changes(_ steps: [ChatItem]) -> (added: Int, removed: Int) {
@@ -389,22 +384,29 @@ private struct StepsRow: View {
 private struct EarlierSteps: View {
     let words: String
     var changes: (added: Int, removed: Int) = (0, 0)
+    var pictures: [ToolCall] = []
+    /// Fainter than a step itself.
+    var quiet = true
     let open: Bool
     let help: String
+    let chat: ChatStore
     let toggle: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        Button { withAnimation(.easeOut(duration: 0.15)) { toggle() } } label: {
-            HStack(spacing: 7) {
-                Text(Redaction.text(words)).lineLimit(1).truncationMode(.tail)
-                if changes.added + changes.removed > 0 { LineCounts(added: changes.added, removed: changes.removed) }
-                StepChevron(open: open)
+        HStack(spacing: 12) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { toggle() } } label: {
+                HStack(spacing: 7) {
+                    Text(Redaction.text(words)).lineLimit(1).truncationMode(.tail)
+                    if changes.added + changes.removed > 0 { LineCounts(added: changes.added, removed: changes.removed) }
+                    StepChevron(open: open)
+                }
+                .font(.system(size: 13)).foregroundStyle(hovering ? AnyShapeStyle(Theme.ink) : quiet ? AnyShapeStyle(Theme.inkTertiary) : AnyShapeStyle(Theme.inkSecondary))
+                .frame(height: StepRow.height).contentShape(Rectangle())
             }
-            .font(.system(size: 13)).foregroundStyle(hovering ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(Theme.inkTertiary))
-            .frame(height: StepRow.height).contentShape(Rectangle())
+            .buttonStyle(.plain).onHover { hovering = $0 }.help(help)
+            if !pictures.isEmpty { Spacer(minLength: 0); SeenThumbs(calls: pictures, chat: chat) }
         }
-        .buttonStyle(.plain).onHover { hovering = $0 }.help(help)
     }
 }
 
@@ -439,7 +441,10 @@ private struct StepRow: View, Equatable {
                         .filter { !$0.isEmpty }.joined(separator: " "))
                     .accessibilityHint(open ? "Hides what it did" : "Shows what it did")
                     .contextMenu { actions }
-                if open, let path = call.path {
+                if !open, call.picture != nil {
+                    Spacer(minLength: 0)
+                    SeenThumbs(calls: [call], chat: chat)
+                } else if open, let path = call.path {
                     Spacer(minLength: 0)
                     Button("Open file") { chat.panel = .file(ArtifactLink(title: (path as NSString).lastPathComponent, path: path)) }
                         .buttonStyle(QuietLinkStyle()).fixedSize().help("Open \((path as NSString).lastPathComponent) beside the chat")
@@ -518,6 +523,8 @@ private struct StepDetail: View {
         VStack(alignment: .leading, spacing: 8) {
             if let change = call.change, call.state != .failed {
                 DiffView(change: change, limit: 18)
+            } else if call.picture != nil {
+                SeenPictureTile(call: call, most: CGSize(width: 340, height: 230), chat: chat)
             } else if let path = call.path, call.kind == .read, FileKind(ArtifactLink(title: "", path: path)) == .picture {
                 PictureTile(source: .file(path)) { chat.panel = .file(ArtifactLink(title: (path as NSString).lastPathComponent, path: path)) }
             } else if call.kind == .helper || call.kind == .todos {

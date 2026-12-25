@@ -135,7 +135,9 @@ enum ToolWords {
             let words = { (s: String) in s.replacingOccurrences(of: "claude_ai_", with: "").replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ") }
             let server = words(parts.first ?? ""), tool = words(parts.dropFirst().joined(separator: " "))
             let title = "\(server.prefix(1).uppercased() + server.dropFirst()): \(tool)"
-            return step(.other, title, details(input), words: title)
+            var call = step(.other, title, details(input), words: title)
+            call.server = parts.first.map { $0.replacingOccurrences(of: "claude_ai_", with: "").replacingOccurrences(of: "_", with: " ") }
+            return call
         }
         return step(.other, inWords(name), details(input), words: inWords(name))
     }

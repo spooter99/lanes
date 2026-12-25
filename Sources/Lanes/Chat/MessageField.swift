@@ -347,7 +347,17 @@ struct MessageField: NSViewRepresentable {
                 || (drag.draggingPasteboard.availableType(from: [.string]) == nil && drag.draggingPasteboard.availableType(from: [.png, .tiff]) != nil)
         }
 
-        override func paste(_ sender: Any?) { if !take(.general) { pasteAsPlainText(sender) } }
+        /// Where Paste reads from; tests have one of their own.
+        var board = NSPasteboard.general
+
+        override func paste(_ sender: Any?) { if !take(board) { pasteAsPlainText(sender) } }
+
+        /// By itself macOS greys Paste out, and ⌘V with it, when there's no text to paste: a screenshot
+        /// is only a picture, and a copied file only a file.
+        override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(paste(_:)) { return isEditable && board.availableType(from: [.string, .fileURL, .png, .tiff]) != nil }
+            return super.validateUserInterfaceItem(item)
+        }
 
         override func draggingEntered(_ drag: any NSDraggingInfo) -> NSDragOperation {
             guard holdsFiles(drag) else { return super.draggingEntered(drag) }

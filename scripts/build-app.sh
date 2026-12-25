@@ -17,8 +17,8 @@ if [ "${PREVIEW:-}" = 1 ]; then NAME="Lanes Preview"; BUNDLE_ID="$BUNDLE_ID.prev
 CONFIG="${CONFIG:-release}"
 ARCHS="${ARCHS:-arm64 x86_64}"
 VERSION="$(tr -d '[:space:]' < VERSION)"
-# Goes up with every commit. The public history begins at 0.11.2, after about 170 others.
-BUILD_NUMBER="${BUILD_NUMBER:-$((170 + $(git rev-list --count HEAD 2>/dev/null || echo 1)))}"
+# From the version, so it only goes up, and every copy of the code gives the same one: 0.11.3 is 1103.
+BUILD_NUMBER="${BUILD_NUMBER:-$(echo "$VERSION" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
 # One build per chip, joined with lipo. (Building both at once switches SwiftPM to

@@ -47,34 +47,45 @@ private struct SentPicture: View {
     }
 }
 
-/// Pictures Claude looked at, or took, as it saw them. A click opens one beside the chat.
-struct SeenPictures: View {
-    let items: [ChatItem]
+/// What Claude looked at, or took, small at the end of the step's line. A click opens one beside the chat.
+struct SeenThumbs: View {
+    let calls: [ToolCall]
     let chat: ChatStore
+    private static let most = 5
 
     var body: some View {
-        let calls = items.compactMap { item -> ToolCall? in if case .tool(let call) = item.body { return call } else { return nil } }
-        let read = calls.allSatisfy { $0.kind == .read }
-        VStack(alignment: .leading, spacing: 4) {
-            if read {
-                HStack(spacing: 7) {
-                    Image(systemName: "photo").font(.system(size: 11.5)).foregroundStyle(Theme.inkTertiary)
-                    Text(calls.count == 1 ? "Looked at" : "Looked at \(calls.count) pictures").foregroundStyle(Theme.inkSecondary).fixedSize()
-                    if calls.count == 1, let path = calls[0].path {
-                        Text(Redaction.text((path as NSString).lastPathComponent)).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.inkSecondary).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .font(.system(size: 13)).frame(height: 26)
-            }
-            FlowRow(spacing: 8) {
-                ForEach(calls, id: \.toolId) { call in SeenPictureTile(call: call, most: calls.count == 1 ? CGSize(width: 250, height: 170) : CGSize(width: 168, height: 112), chat: chat) }
-            }
+        HStack(spacing: 5) {
+            if calls.count > Self.most { Text("+\(calls.count - Self.most)").font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Theme.inkTertiary).help("\(calls.count) pictures") }
+            // The latest ones, in order.
+            ForEach(calls.suffix(Self.most), id: \.toolId) { SeenThumb(call: $0, chat: chat) }
         }
-        .padding(.bottom, 6)
+        .fixedSize()
     }
 }
 
-private struct SeenPictureTile: View {
+private struct SeenThumb: View {
+    let call: ToolCall
+    let chat: ChatStore
+    @State private var picture: NSImage?
+    @State private var hovering = false
+
+    var body: some View {
+        let edge = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        ZStack {
+            Rectangle().fill(Theme.bubble)
+            if let picture { Image(nsImage: picture).resizable().interpolation(.high).scaledToFill() }
+        }
+        .frame(width: 44, height: 24).clipShape(edge)
+        .overlay(edge.strokeBorder(hovering ? AnyShapeStyle(Theme.inkTertiary) : AnyShapeStyle(Theme.line), lineWidth: 1))
+        .contentShape(Rectangle()).onHover { hovering = $0 }
+        .opensOnClick { call.showSeen(in: chat) }
+        .help(call.path.map { "\(($0 as NSString).lastPathComponent). Click to see it." } ?? "Click to see it.")
+        .accessibilityLabel("Picture" + (call.path.map { ", " + ($0 as NSString).lastPathComponent } ?? ""))
+        .task(id: call.toolId) { if let data = call.picture { picture = await Pictures.small(.data(data, key: "seen-" + call.toolId), width: 44, height: 24) } }
+    }
+}
+
+struct SeenPictureTile: View {
     let call: ToolCall
     let most: CGSize
     let chat: ChatStore
@@ -82,18 +93,20 @@ private struct SeenPictureTile: View {
 
     var body: some View {
         let name = call.path.map { ($0 as NSString).lastPathComponent } ?? "Picture"
-        Shot(picture: picture, most: most, label: name, isOpen: false, open: open)
+        Shot(picture: picture, most: most, label: name, isOpen: false) { call.showSeen(in: chat) }
             .task(id: call.toolId) {
                 if let data = call.picture { picture = await Pictures.small(.data(data, key: "seen-" + call.toolId), width: most.width / 2, height: most.height / 2) }
             }
     }
+}
 
-    /// The file itself while it's still the one Claude saw, else the picture as it was.
-    private func open() {
-        if let path = call.path, let changed = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, let began = call.began, changed <= began.addingTimeInterval(2) {
+extension ToolCall {
+    /// Opens what it saw beside the chat: the file itself while it's still the one Claude saw, else the picture as it was.
+    @MainActor func showSeen(in chat: ChatStore) {
+        if let path, let changed = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, let began, changed <= began.addingTimeInterval(2) {
             chat.panel = .file(ArtifactLink(title: (path as NSString).lastPathComponent, path: path))
-        } else if let data = call.picture, let file = MessagePicture.file(data, name: "seen-" + call.toolId) {
-            chat.panel = .file(ArtifactLink(title: call.path.map { ($0 as NSString).lastPathComponent } ?? "Picture", path: file.path))
+        } else if let picture, let file = MessagePicture.file(picture, name: "seen-" + toolId) {
+            chat.panel = .file(ArtifactLink(title: path.map { ($0 as NSString).lastPathComponent } ?? "Picture", path: file.path))
         }
     }
 }

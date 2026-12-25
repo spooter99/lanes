@@ -639,36 +639,40 @@ struct ConversationRow: View {
     }
 
     private func button(_ record: SessionRecord?, _ mark: ConversationMark, _ account: UUID?, selected: Bool, elsewhere: Bool) -> some View {
-        let title = model.title(of: id), quiet = model.activity(of: id) == .stopped && !mark.isLoud && !selected && !hovering
-        return Button(action: onOpen) {
-            HStack(spacing: 0) {
-                leading(account, record)
-                Text(title).font(.system(size: 13, weight: mark.isLoud ? .medium : .regular))
-                    .foregroundStyle(quiet ? AnyShapeStyle(Theme.inkSecondary) : AnyShapeStyle(Theme.ink))
-                    .lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 6)
-                if hovering { Color.clear.frame(width: 18) } else { HStack(spacing: 6) { marks(mark, elsewhere: elsewhere) } }
-            }
-            .padding(.leading, SidebarMetrics.iconStart).padding(.trailing, 8)
-            .modifier(RowFill(selected: selected, hovering: hovering, cursor: cursor))
+        let title = model.title(of: id), pinned = record?.pinned == true
+        let value = state(mark, elsewhere: elsewhere) + ", " + model.displayName(account) + (pinned ? ", pinned" : "")
+        let traits: AccessibilityTraits = selected ? [.isButton, .isSelected] : .isButton
+        // In parts: as one expression it takes the compiler seconds, and some give up.
+        let row = Button(action: onOpen) { words(title, record, mark, account, selected: selected, elsewhere: elsewhere) }
+            .buttonStyle(.plain)
+            .overlay(alignment: .trailing) { if hovering { more } }
+            .contextMenu { menu }
+            .help(helpText(title, record, mark, elsewhere: elsewhere))
+        return row
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title).accessibilityValue(value).accessibilityAddTraits(traits)
+            .accessibilityAction(.default, onOpen)
+            .accessibilityAction(named: Text("Open beside")) { model.showBeside(id) }
+            .accessibilityAction(named: Text(pinned ? "Unpin" : "Pin")) { if let record { model.setPinned(id, !record.pinned) } }
+    }
+
+    private func words(_ title: String, _ record: SessionRecord?, _ mark: ConversationMark, _ account: UUID?, selected: Bool, elsewhere: Bool) -> some View {
+        let quiet = model.activity(of: id) == .stopped && !mark.isLoud && !selected && !hovering
+        let ink: AnyShapeStyle = quiet ? AnyShapeStyle(Theme.inkSecondary) : AnyShapeStyle(Theme.ink)
+        return HStack(spacing: 0) {
+            leading(account, record)
+            Text(title).font(.system(size: 13, weight: mark.isLoud ? .medium : .regular)).foregroundStyle(ink).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 6)
+            if hovering { Color.clear.frame(width: 18) } else { HStack(spacing: 6) { marks(mark, elsewhere: elsewhere) } }
         }
-        .buttonStyle(.plain)
-        .overlay(alignment: .trailing) {
-            if hovering {
-                Menu { menu } label: { Image(systemName: "ellipsis").font(.system(size: 12)) }
-                    .menuStyle(.button).buttonStyle(BarButtonStyle(size: CGSize(width: 24, height: 22))).menuIndicator(.hidden).fixedSize()
-                    .padding(.trailing, 10).help("More")
-            }
-        }
-        .contextMenu { menu }
-        .help(helpText(title, record, mark, elsewhere: elsewhere))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue("\(state(mark, elsewhere: elsewhere)), \(model.displayName(account))\(record?.pinned == true ? ", pinned" : "")")
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(.default, onOpen)
-        .accessibilityAction(named: "Open beside") { model.showBeside(id) }
-        .accessibilityAction(named: record?.pinned == true ? "Unpin" : "Pin") { if let record { model.setPinned(id, !record.pinned) } }
+        .padding(.leading, SidebarMetrics.iconStart).padding(.trailing, 8)
+        .modifier(RowFill(selected: selected, hovering: hovering, cursor: cursor))
+    }
+
+    private var more: some View {
+        Menu { menu } label: { Image(systemName: "ellipsis").font(.system(size: 12)) }
+            .menuStyle(.button).buttonStyle(BarButtonStyle(size: CGSize(width: 24, height: 22))).menuIndicator(.hidden).fixedSize()
+            .padding(.trailing, 10).help("More")
     }
 
     private var menu: some View { SessionMenu(sessionId: id, place: .sidebar, onRename: { BarState.shared.renamingRow = id }) }

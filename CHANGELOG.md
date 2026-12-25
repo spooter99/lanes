@@ -1,5 +1,11 @@
 # What's new in Lanes
 
+## 0.11.3 (25 December 2026)
+
+- ⌘V pastes a screenshot or a copied file into the writing box. macOS kept Paste greyed out when there was no text to paste.
+- Pictures Claude looks at are small, at the end of the step's line, and a click opens one beside the chat. Steps that say the same thing share a line: “Used claude-in-chrome 3 times”.
+- Lanes builds on slower Macs again: two expressions were too much for the compiler.
+
 ## 0.11.2 (25 December 2026)
 
 The first public version, under the MIT licence.

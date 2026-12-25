@@ -89,6 +89,8 @@ public struct ToolCall: Equatable, Sendable {
     public var files: [SentFile] = []
     /// What it saw, small: a picture it read, a screenshot it took.
     public var picture: Data?
+    /// The connection a tool belongs to: "claude-in-chrome".
+    public var server: String?
     public var questions: [Question] = []
 
     public init(kind: Kind, title: String, detail: String) {
@@ -159,6 +161,22 @@ public struct ArtifactLink: Equatable, Hashable, Sendable {
 
     public static func isPreviewable(_ path: String) -> Bool {
         previewable.contains((path as NSString).pathExtension.lowercased())
+    }
+}
+
+/// Steps in a row that say the same thing take one line: pictures looked at one after another, or one
+/// connection used again and again.
+public enum StepRun {
+    public static func together(_ steps: some Sequence<ChatItem>) -> [[ChatItem]] {
+        steps.reduce(into: []) { runs, item in
+            if let kind = kind(of: item), let last = runs.last?.last, Self.kind(of: last) == kind { runs[runs.count - 1].append(item) } else { runs.append([item]) }
+        }
+    }
+
+    private static func kind(of item: ChatItem) -> String? {
+        // One that's still under way, or went wrong, is worth a line of its own.
+        guard case .tool(let call) = item.body, call.state == .done else { return nil }
+        return call.kind == .read && call.picture != nil ? "pictures" : call.server.map { "server " + $0 }
     }
 }
 
@@ -239,25 +257,34 @@ public enum ChatEntry: Identifiable, Equatable, Sendable {
     /// "Ran 3 commands, read 2 files, edited cart.ts".
     public static func summary(_ items: [ChatItem]) -> String {
         let calls = items.compactMap { item -> ToolCall? in if case .tool(let c) = item.body { return c } else { return nil } }
-        if calls.count == 1, let only = calls.first { return only.title }
+        if calls.count == 1, let only = calls.first, only.picture == nil || only.kind != .read { return only.title }
         func files(_ kinds: Set<ToolCall.Kind>) -> [String] {
             var seen = Set<String>()
             return calls.filter { kinds.contains($0.kind) }.compactMap(\.path).filter { seen.insert($0).inserted }
         }
         func count(_ n: Int, _ one: String, _ many: String) -> String? { n == 0 ? nil : n == 1 ? one : many.replacingOccurrences(of: "#", with: "\(n)") }
-        let edited = files([.edit, .write]), read = files([.read])
+        let edited = files([.edit, .write]), seen = calls.filter { $0.kind == .read && $0.picture != nil }.count
+        let read = calls.filter { $0.picture == nil }.isEmpty ? [] : files([.read]).filter { path in !calls.contains { $0.path == path && $0.picture != nil } }
+        // Each connection by its own name, in the order they came.
+        var servers: [(name: String, times: Int)] = []
+        for name in calls.compactMap(\.server) {
+            if let index = servers.firstIndex(where: { $0.name == name }) { servers[index].times += 1 } else { servers.append((name, 1)) }
+        }
         let names = edited.map { ($0 as NSString).lastPathComponent }
-        let other = calls.filter { [.other, .artifact].contains($0.kind) }.count
-        let parts = [
+        let other = calls.filter { [.other, .artifact].contains($0.kind) && $0.server == nil }.count
+        var parts = [
             edited.isEmpty ? nil : edited.count <= 2 ? "edited " + names.joined(separator: " and ") : "edited \(edited.count) files",
             count(calls.filter { $0.kind == .command }.count, "ran a command", "ran # commands"),
             count(read.count, "read a file", "read # files"),
+            count(seen, "looked at a picture", "looked at # pictures"),
             count(calls.filter { $0.kind == .search }.count, "searched the project", "searched the project # times"),
             count(calls.filter { $0.kind == .web }.count, "looked on the web", "looked on the web # times"),
-            count(calls.filter { $0.kind == .helper }.count, "used a helper", "used # helpers"),
+            count(calls.filter { $0.kind == .helper }.count, "used an agent", "used # agents"),
+            count(calls.filter { $0.kind == .workflow }.count, "ran a workflow", "ran # workflows"),
             count(calls.filter { $0.kind == .todos }.count, "updated the to-do list", "updated the to-do list"),
             count(other, "used a tool", "used # tools"),
         ].compactMap { $0 }
+        parts += servers.map { $0.times == 1 ? "used \($0.name)" : "used \($0.name) \($0.times) times" }
         let text = parts.joined(separator: ", ")
         return text.prefix(1).uppercased() + text.dropFirst()
     }

@@ -52,6 +52,25 @@ import Testing
         #expect(ToolWords.call("SendUserFile", ["files": ["/a", "/b"]]).words == "Sent you 2 files")
     }
 
+    @Test func stepsThatSayTheSameTakeOneLine() {
+        func step(_ id: String, _ name: String, _ input: [String: Any] = [:], picture: Bool = false, state: ToolCall.State = .done) -> ChatItem {
+            var call = ToolWords.call(name, input)
+            call.state = state
+            call.picture = picture ? Data([1]) : nil
+            return ChatItem(id: id, body: .tool(call))
+        }
+        let chrome = "mcp__claude-in-chrome__computer"
+        let steps = [step("a", chrome, picture: true), step("b", "mcp__claude-in-chrome__navigate"), step("c", "Bash", ["command": "ls"]), step("d", chrome),
+                     step("e", "Read", ["file_path": "/p/a.png"], picture: true), step("f", "Read", ["file_path": "/p/b.png"], picture: true), step("g", "Read", ["file_path": "/p/c.ts"]),
+                     step("h", chrome, state: .failed), step("i", chrome, state: .running)]
+        #expect(StepRun.together(steps).map { $0.map(\.id).joined() } == ["ab", "c", "d", "ef", "g", "h", "i"])
+        #expect(ChatEntry.summary(Array(steps[0...1])) == "Used claude-in-chrome 2 times")
+        #expect(ChatEntry.summary(Array(steps[4...5])) == "Looked at 2 pictures")
+        #expect(ChatEntry.summary([steps[4]]) == "Looked at a picture")
+        #expect(ChatEntry.summary(Array(steps[0...6])) == "Ran a command, read a file, looked at 2 pictures, used claude-in-chrome 3 times")
+        #expect(ToolWords.call("mcp__claude_ai_Google_Drive__search", [:]).server == "Google Drive")
+    }
+
     @Test func whatClaudeSawIsKeptSmall() throws {
         let data = png(3000, 1200), small = try #require(SeenPicture.small(data))
         #expect(size(small) == [1000, 400])

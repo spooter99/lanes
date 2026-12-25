@@ -42,9 +42,16 @@ public struct SidebarArrangement: Codable, Equatable, Hashable, Sendable {
             let byProject = Dictionary(grouping: rest) { Self.project(of: $0.folder) }
             let names = Self.names(of: Array(byProject.keys))
             // Its conversations are in order already, so a project's first one is its latest.
-            out += byProject.map { path, all in (ConversationGroup(kind: .project(path), title: names[path] ?? path, ids: all.map(\.id)), all.map(\.lastActive).max() ?? .distantPast) }
-                .sorted { a, b in sorting == .name || a.1 == b.1 ? Self.isBefore(a.0.title, b.0.title) : a.1 > b.1 }
-                .map(\.0)
+            var projects: [(group: ConversationGroup, latest: Date)] = []
+            for (path, all) in byProject {
+                let latest = all.map(\.lastActive).max() ?? .distantPast
+                projects.append((ConversationGroup(kind: .project(path), title: names[path] ?? path, ids: all.map(\.id)), latest))
+            }
+            projects.sort { a, b in
+                if sorting == .name || a.latest == b.latest { return Self.isBefore(a.group.title, b.group.title) }
+                return a.latest > b.latest
+            }
+            out += projects.map(\.group)
         case .none where sorting == .name:
             if !rest.isEmpty { out.append(ConversationGroup(kind: .all, title: "", ids: rest.map(\.id))) }
         case .none:

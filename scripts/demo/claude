@@ -189,6 +189,12 @@ def looks():
         p=os.path.join(cwd,n); drawing(p); t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Read","input":{"file_path":p}}]); time.sleep(.4)
         rec("user",[{"type":"tool_result","tool_use_id":t,"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":base64.b64encode(open(p,"rb").read()).decode()}}]}])
     say("Sales went up every day but two, and Sunday was the best.")
+    # A connection used again and again, bringing back what it saw.
+    for n,tool_ in enumerate(("navigate","computer","computer")):
+        t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"mcp__claude-in-chrome__"+tool_,"input":{"action":"screenshot"}}]); time.sleep(.2)
+        shot=[{"type":"image","source":{"type":"base64","media_type":"image/png","data":base64.b64encode(open(os.path.join(cwd,"sales.png"),"rb").read()).decode()}}] if n else [{"type":"text","text":"ok"}]
+        rec("user",[{"type":"tool_result","tool_use_id":t,"content":shot}])
+    say("The page shows the same numbers.")
 def sends():
     chart=os.path.join(cwd,"sales.png"); drawing(chart); note=os.path.join(cwd,"Week in review.md"); open(note,"w").write("# Week in review\n\nSales went up on five days of seven. **Sunday was the best.**\n\n- Coffee beans: 412\n- Filter papers: 188\n")
     for paths,caption in (([note],""),([chart],"Sales by day, Monday to Sunday.")):

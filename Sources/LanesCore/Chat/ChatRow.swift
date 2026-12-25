@@ -11,7 +11,7 @@ public struct StepLine: Equatable, Sendable {
 extension ToolCall {
     /// What its row says, with files named from the session's folder.
     public func line(in folder: String?, home: String? = nil) -> StepLine {
-        StepLine(verb: verb, chip: path.map { ShortPath.short($0, in: folder, home: home) } ?? chip, words: verb.isEmpty && words.isEmpty ? title : words)
+        StepLine(verb: kind == .read && picture != nil ? "Looked at" : verb, chip: path.map { ShortPath.short($0, in: folder, home: home) } ?? chip, words: verb.isEmpty && words.isEmpty ? title : words)
     }
 
     /// Its row while it's under way.
