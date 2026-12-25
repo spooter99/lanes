@@ -664,7 +664,8 @@ final class AppModel {
                 let everyone = self.checkSoon
                 self.checkSoon = false
                 for id in self.state.accounts.map(\.id) {
-                    if Self.isOld(self.statuses[id]?.authCheckedAt, 900) { await self.refreshAuth(id) }
+                    // A check that failed is made again soon: the Mac may only have been busy.
+                    if Self.isOld(self.statuses[id]?.authCheckedAt, self.statuses[id]?.authError == nil ? 900 : 45) { await self.refreshAuth(id) }
                     if everyone || self.looksOften(id) || Self.isOld(self.statuses[id]?.agentsCheckedAt, 18) { await self.refreshSessions(id) }
                 }
                 self.readReportFiles()

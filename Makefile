@@ -4,7 +4,7 @@
 #   make run    build for this Mac only, then open it
 #   make release  build it for this Mac in build/release; scripts/switch.sh then puts it in Applications
 #   make dmg    build the DMG to share (signing: see AGENTS.md)
-#   make icon   redraw Support/AppIcon.icns from scripts/make-icon.swift (ICON=lanes: the public version's)
+#   make icon   redraw Support/AppIcon.icns and docs/icon.png from scripts/make-icon.swift (ICON=lanes or claude: earlier ones)
 SHELL := /bin/bash
 ENV := source scripts/env.sh &&
 
@@ -13,8 +13,9 @@ ENV := source scripts/env.sh &&
 build:
 	@$(ENV) swift build
 
+# One after another on GitHub: its Macs have three cores, and the app's tests start dozens of programs at once.
 test:
-	@$(ENV) swift build --build-tests && (python3 Tests/keeper/test_keeper.py "$$(swift build --show-bin-path)/lanes-keeper" & keeper=$$!; swift test --skip-build && wait $$keeper)
+	@$(ENV) swift build --build-tests && (python3 Tests/keeper/test_keeper.py "$$(swift build --show-bin-path)/lanes-keeper" & keeper=$$!; swift test --skip-build $${CI:+--no-parallel} && wait $$keeper)
 
 app:
 	@scripts/build-app.sh
@@ -35,7 +36,7 @@ dmg:
 	@OUT_DIR=build/release scripts/build-app.sh && OUT_DIR=build/release scripts/make-dmg.sh
 
 icon:
-	@$(ENV) swift scripts/make-icon.swift Support $(ICON)
+	@$(ENV) swift scripts/make-icon.swift Support $(ICON) && sips -Z 512 Support/AppIcon-1024.png --out docs/icon.png >/dev/null
 
 clean:
 	@$(ENV) swift package clean
