@@ -410,8 +410,9 @@ extension AppModel {
         }
         if LocalSite.isLocal(url) { chat(id).panel = .site(url); return }
         // Before a project's conversation begins, whoever will lead it.
-        let mine = terminals[id]?.accountId ?? records.first { $0.id == id }?.accountId ?? project(id).flatMap { account(for: $0.lead, in: $0) }
-        let account = mine.flatMap(account) ?? (project(id) ?? project(record(id)?.project)).flatMap { account(for: $0.lead, in: $0) }.flatMap(account)
-        Browsers.openClickedLink(url.absoluteString, with: account?.browser ?? .systemDefault)
+        func lead(_ project: LanesProject?) -> UUID? { project.flatMap { account(for: $0.lead, in: $0) } }
+        let mine: UUID? = terminals[id]?.accountId ?? records.first { $0.id == id }?.accountId ?? lead(project(id))
+        let whose: Account? = mine.flatMap(account) ?? lead(project(id) ?? project(record(id)?.project)).flatMap(account)
+        Browsers.openClickedLink(url.absoluteString, with: whose?.browser ?? .systemDefault)
     }
 }
