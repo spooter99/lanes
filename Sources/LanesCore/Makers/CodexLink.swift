@@ -561,7 +561,8 @@ actor CodexLink: MakerLink {
 }
 
 /// Lets one Codex start at a time. Its database is made, or brought up to date after an update, as it starts, and
-/// others that start at that moment fail over it. It takes a tenth of a second; one that hangs isn't waited for long.
+/// others that start at that moment fail over it. It takes a tenth of a second, and some more on
+/// a Mac that's very busy; one that hangs isn't waited for long.
 private actor CodexDoor {
     static let shared = CodexDoor()
     private var inside: Int?, last = 0
@@ -572,7 +573,7 @@ private actor CodexDoor {
         let number = last
         if inside == nil { inside = number } else { await withCheckedContinuation { waiting.append((number, $0)) } }
         Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
             leave(number)
         }
         return number
