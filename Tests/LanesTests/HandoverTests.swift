@@ -473,9 +473,15 @@ import Testing
     @Test func claudeHasItInAnAccountFromTheStart() async throws {
         let home = try TestHome(), (model, _, id) = try await codexs(home), account = try await home.account(in: model), shared = model.sharedChat(id)
         for n in 0..<60 { shared.put(ChatItem(id: "picture-\(n)", body: .user(text: "Sheet \(n)", images: [Data(repeating: 7, count: 400_000)]))) }
+        // Stopped in that very moment: a test that looks now and then can miss it.
+        var stopped = false
+        shared.onNews = {
+            guard !stopped, shared.items.contains(where: { if case .note(.handover) = $0.body { true } else { false } }) else { return }
+            stopped = true
+            Task { model.interrupt(id) }
+        }
         send("Make the page", to: .claude, model, id)
-        try await wait("it's written down", seconds: 15) { shared.items.contains { if case .note(.handover) = $0.body { true } else { false } } }
-        model.interrupt(id)
+        try await wait("it's written down, and stopped", seconds: 15) { stopped }
         try await wait("it's over", seconds: 15) { !model.crew.handing.contains(id) }
         #expect(model.maker(of: id) == .claude && model.record(id)?.accountId == account && model.record(id)?.hasConversation == true && model.terminals[id] == nil && model.chat(id).draft == "Make the page")
         model.sendWritten(id)

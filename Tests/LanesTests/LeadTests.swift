@@ -351,6 +351,18 @@ private func chatId(_ words: String) -> String { words.firstMatch(of: #/\(chat (
         model.prepareToQuit()
     }
 
+    /// The answer can be there before Lanes has put the message away: it's news all the same.
+    @Test func anAnswerThatsThereAtOnceIsNewsToo() async throws {
+        let home = try TestHome(), (model, pretend, project, _, link, agent) = try await led(home)
+        pretend.isSlowToSay = true
+        #expect(await !agent.use("start_chat", ["title": "Quick", "task": "Go"]).failed)
+        try await wait("the lead hears it") { link.heard.count == 2 }
+        #expect(ProjectReport.read(link.heard[1].text)?.lines.map { "\($0.title) \($0.what) \($0.words ?? "")" } == ["Quick finished Reply 1"])
+        #expect(model.leadDesk.books[project.id]?.atWork.isEmpty == true)
+        await agent.close()
+        model.prepareToQuit()
+    }
+
     @Test func whatGoesWrongIsTold() async throws {
         let home = try TestHome(), (model, pretend, _, lead, link, agent) = try await led(home)
         pretend.holds = true

@@ -341,6 +341,10 @@ extension AppModel {
             if tells { (session.isAfresh, session.isTold) = (false, true) }
             if record(id)?.beside != nil { updateRecord(id) { $0.heard = at } }
             flushMaker(id)
+            // A quick one has answered by now, and while this message counted as waiting, that didn't count as done.
+            guard chat.going == nil, isQuiet(id) else { return }
+            noticed(id)
+            togetherNews(id)
         }
     }
 

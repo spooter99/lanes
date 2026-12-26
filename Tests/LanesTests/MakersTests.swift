@@ -16,6 +16,8 @@ final class PretendMaker: MakerEngine, @unchecked Sendable {
         var steers = true, holds: Bool
         /// It doesn't take a message, or doesn't end, until the test says so.
         var isDeaf = false, clings = false
+        /// It has answered before it says that it took the message.
+        var isSlowToSay = false
         var heard: [MakerMessage] { lock.withLock { told } }
         private(set) var answers: [String] = [], closed = false
         /// Its own, for good: an address is given out again once a link is gone.
@@ -41,13 +43,16 @@ final class PretendMaker: MakerEngine, @unchecked Sendable {
             guard !closed else { return false }
             let number = lock.withLock { () -> Int? in
                 if turn > 0, holds, !steers { return nil }
+                // Begun before a test can see that it heard something, and ends the turn.
+                feed.yield(.began)
                 told.append(message)
                 turn += 1
                 return turn
             }
             guard let number else { return false }
-            guard !holds else { say(.began); return true }
-            say(.began, .words(id: "reply-\(name)-\(number)", "Reply "), .item(ChatItem(id: "reply-\(name)-\(number)", body: .text("Reply \(number)"))), .ended(.done))
+            guard !holds else { return true }
+            say(.words(id: "reply-\(name)-\(number)", "Reply "), .item(ChatItem(id: "reply-\(name)-\(number)", body: .text("Reply \(number)"))), .ended(.done))
+            if isSlowToSay { try? await Task.sleep(nanoseconds: 700_000_000) }
             return true
         }
 
@@ -64,11 +69,12 @@ final class PretendMaker: MakerEngine, @unchecked Sendable {
     }
 
     private(set) var links: [Link] = []
-    var holds = false, signedOut = false, waits = false, forgets = false
+    var holds = false, signedOut = false, waits = false, forgets = false, isSlowToSay = false
     var last: Link { links.last! }
 
     func open(_ program: MakerProgram, _ start: MakerStart) -> any MakerLink {
         let link = Link(start, holds: holds, signedOut: signedOut, waits: waits, forgets: forgets)
+        link.isSlowToSay = isSlowToSay
         links.append(link)
         return link
     }
