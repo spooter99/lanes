@@ -21,6 +21,8 @@ struct ProjectGit: Sendable {
     /// What the person has for these themselves.
     private var before: [String: String] = [:]
 
+    init(program: String, folder: String, environment: [String: String]) { (self.program, self.folder, self.environment) = (program, folder, environment) }
+
     mutating func stayHere(_ stays: Bool) {
         guard stays != staysHere else { return }
         staysHere = stays

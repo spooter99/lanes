@@ -324,7 +324,8 @@ import Testing
 
     /// A list of files that's cut short would be half a result: all git said is there, also when something goes on after it.
     @Test func anAnswerIsWholeWhateverGoesOnAfterIt() async throws {
-        let git = ProjectGit(program: "/bin/sh", folder: "/", environment: ["PATH": "/usr/bin:/bin"], settings: [])
+        var git = ProjectGit(program: "/bin/sh", folder: "/", environment: ["PATH": "/usr/bin:/bin"])
+        git.settings = []
         let answer = try await git.ask(["-c", "(sleep 3; echo late) & head -c 60000 /dev/zero"])
         #expect(answer.code == 0 && answer.out.count == 60_000)
     }

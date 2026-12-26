@@ -240,12 +240,12 @@ struct SettingsSyncTests {
 struct MCPTests {
     @Test func userAndFolderServers() throws {
         let config = """
-        {"mcpServers":{"peekr":{"command":"/x/peekr","env":{"KEY":"secret"}},"web":{"type":"http","url":"https://x"}},
+        {"mcpServers":{"notes":{"command":"/x/notes","env":{"KEY":"secret"}},"web":{"type":"http","url":"https://x"}},
          "projects":{"/work/app":{"mcpServers":{"local":{"command":"/y"}}},"/other":{"mcpServers":{"nope":{}}}},
          "oauthAccount":{"emailAddress":"a@example.com"}}
         """
         let servers = MCPConfigBuilder.servers(globalConfig: Data(config.utf8), projectPaths: ["/work/app"])
-        #expect(Set(servers.keys) == ["peekr", "web", "local"])
+        #expect(Set(servers.keys) == ["notes", "web", "local"])
         let dir = TempDir("mcp")
         let file = dir.path("mcp/acc.json")
         #expect(try MCPConfigBuilder.write(servers: servers, to: file))
