@@ -168,7 +168,7 @@ struct FileActions: View {
     let url: URL
 
     var body: some View {
-        Button("Open in \(OpenIn.defaultApp(for: url) ?? "Its Usual App")") { NSWorkspace.shared.open(url) }
+        if !OpenIn.starts(url) { Button("Open in \(OpenIn.defaultApp(for: url) ?? "Its Usual App")") { NSWorkspace.shared.open(url) } }
         Button("Copy File") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.writeObjects([url as NSURL])

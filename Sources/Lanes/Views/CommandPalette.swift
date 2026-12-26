@@ -15,7 +15,7 @@ struct CommandPalette: View {
     @FocusState private var focused: Bool
     @State private var said: [AppModel.FoundConversation] = []
 
-    private enum Group: String { case waiting = "Needs you", recent = "Recent", start = "Start a session in", actions = "Actions", accounts = "Accounts",
+    private enum Group: String { case waiting = "Needs you", projects = "Projects", recent = "Recent", start = "Start a session in", actions = "Actions", accounts = "Accounts",
                                  earlier = "Earlier conversations", said = "Where it was said" }
 
     private struct Entry: Identifiable {
@@ -27,10 +27,14 @@ struct CommandPalette: View {
         var place = ""
         /// At the row's end: a keyboard shortcut, or whose it is.
         var keys = ""
-        var account: Account?
+        var whose: Whose?
+        /// In place of the symbol: the agent it's about.
+        var agent: Maker?
         /// A conversation's id: it can also open beside the others.
         var session: UUID?
         var mark = ConversationMark.none
+        /// In its colour, when it's a project.
+        var tint: AccountColor?
         let run: () -> Void
     }
 
@@ -68,6 +72,7 @@ struct CommandPalette: View {
         .task(id: text) {
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
+            if text.count > 1 { model.readEarlier() }
             said = text.count > 2 ? await model.search(text) : []
         }
         .onDisappear(perform: giveBackCursor)
@@ -133,19 +138,23 @@ struct CommandPalette: View {
         HStack(spacing: 10) {
             SwiftUI.Group {
                 if entry.mark != .none, entry.mark != .asleep {
-                    MarkIcon(mark: entry.mark)
+                    MarkIcon(mark: entry.mark, maker: entry.session.map(model.maker(of:)) ?? .claude)
+                } else if let agent = entry.agent {
+                    MakerMark(maker: agent, size: 14)
+                } else if let tint = entry.tint {
+                    ProjectGlyph(symbol: entry.symbol, color: tint, size: 13)
                 } else {
                     Image(systemName: entry.symbol).font(.system(size: 13)).foregroundStyle(on ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(Theme.inkSecondary))
                 }
             }
             .frame(width: 20)
             Text(entry.title).font(.system(size: 13)).foregroundStyle(Theme.ink).lineLimit(1).layoutPriority(1)
-            if !entry.place.isEmpty { Text(entry.place).font(.system(size: 13)).foregroundStyle(Theme.inkTertiary).lineLimit(1).truncationMode(.middle) }
+            if !entry.place.isEmpty { Text(entry.place).font(.system(size: 13)).foregroundStyle(Theme.inkTertiary).lineLimit(1).truncationMode(entry.group == .projects ? .tail : .middle) }
             Spacer(minLength: 12)
-            if let account = entry.account {
+            if let whose = entry.whose {
                 HStack(spacing: 6) {
-                    AccountDot(color: account.color, size: 7)
-                    Text(model.displayName(account)).font(.system(size: 12)).foregroundStyle(Theme.inkSecondary).lineLimit(1).truncationMode(.middle)
+                    WhoseSign(whose: whose)
+                    Text(model.name(whose)).font(.system(size: 12)).foregroundStyle(Theme.inkSecondary).lineLimit(1).truncationMode(.middle)
                 }
                 .frame(maxWidth: 170, alignment: .trailing)
             } else if !entry.keys.isEmpty {
@@ -211,33 +220,44 @@ struct CommandPalette: View {
     /// Saved conversations not in the sidebar: by name, then by what was said in them.
     private func older(_ query: String) -> [Entry] {
         func entry(_ item: ConversationHistory.Entry, _ account: Account, _ group: Group, _ place: String) -> Entry {
-            Entry(id: "\(group.rawValue)-\(item.id)", group: group, symbol: "clock", title: item.title, place: place, account: account) { model.openEarlier(item, accountId: account.id) }
+            Entry(id: "\(group.rawValue)-\(item.id)", group: group, symbol: "clock", title: item.title, place: place, whose: .account(account)) { model.openEarlier(item, accountId: account.id) }
         }
-        let named = model.accounts.flatMap { account in
-            model.earlier(account.id).prefix(1_500).compactMap { item in
-                FuzzyMatch.score(query, in: item.title + " " + URL(fileURLWithPath: item.folder).folderName).flatMap { $0 >= 60 ? ($0, item, account) : nil }
+        func score(_ title: String, _ folder: String) -> Int? { FuzzyMatch.score(query, in: title + " " + model.placeName(folder)).flatMap { $0 >= 60 ? $0 : nil } }
+        let claudes = model.accounts.flatMap { account in
+            model.earlier(account.id).prefix(1_500).compactMap { item in score(item.title, item.folder).map { ($0, item.lastUsed, entry(item, account, .earlier, model.placeName(item.folder)), item.id) } }
+        }
+        // What the other agents' programs have saved, once they've said.
+        let others = model.makersShown.flatMap { maker in
+            model.earlier(of: maker).compactMap { item in
+                score(item.title, item.folder).map { ($0, item.lastActive, Entry(id: "\(Group.earlier.rawValue)-\(item.id)", group: .earlier, symbol: "clock", title: Redaction.text(item.title), place: model.placeName(item.folder), whose: .agent(maker)) { model.openEarlier(item, with: maker) }, item.id) }
             }
         }
-        .sorted { ($0.0, $0.1.lastUsed) > ($1.0, $1.1.lastUsed) }.prefix(6)
-        let known = Set(named.map(\.1.id))
-        return named.map { entry($0.1, $0.2, .earlier, URL(fileURLWithPath: $0.1.folder).folderName) }
-            + said.filter { !known.contains($0.id) }.prefix(6).compactMap { hit in
-                model.account(hit.accountId).map { entry(hit.entry, $0, .said, hit.excerpt.replacingOccurrences(of: "«", with: "").replacingOccurrences(of: "»", with: "")) }
+        let named = (claudes + others).sorted { ($0.0, $0.1) > ($1.0, $1.1) }.prefix(6)
+        let known = Set(named.map(\.3))
+        return named.map(\.2)
+            + said.filter { !known.contains($0.id) }.prefix(6).map { hit in
+                Entry(id: "\(Group.said.rawValue)-\(hit.id)", group: .said, symbol: "clock", title: hit.entry.title, place: hit.excerpt.replacingOccurrences(of: "«", with: "").replacingOccurrences(of: "»", with: ""),
+                      whose: hit.whose) { model.open(hit) }
             }
     }
 
     private var results: [Entry] {
         let query = query
         let records = model.records.sorted { model.lastActive($0) > model.lastActive($1) }
-        let conversations = records.map { record in
-            let mark = model.mark(record.id, record: record), title = model.title(of: record.id), folder = URL(fileURLWithPath: record.folder).folderName
+        let projects = model.projects.map { $0.sorted { model.lastActive(in: $0) > model.lastActive(in: $1) } } ?? []
+        let places = projects.map { project in
+            Entry(id: "project-" + project.id.uuidString, group: .projects, symbol: project.symbol, title: project.name, place: project.goal, keys: project.archived ? "Archived" : "Project", tint: project.color) { model.openProject(project.id) }
+        }
+        // A project's own conversation is the project.
+        let conversations = records.filter { model.projectLed(by: $0.id) == nil || model.activity(of: $0.id).needsYou }.map { record in
+            let mark = model.mark(record.id, record: record), title = model.title(of: record.id), folder = model.placeName(record.folder)
             return Entry(id: record.id.uuidString, group: model.activity(of: record.id).needsYou ? .waiting : .recent, symbol: record.kind == .terminal ? "apple.terminal" : "text.bubble",
-                         title: title, place: folder == title ? "" : folder, account: model.account(record.accountId),
+                         title: title, place: model.project(record.project).map { $0.name == title ? "" : $0.name } ?? (folder == title ? "" : folder), whose: model.whose(record),
                          session: record.id, mark: mark) { model.show(record.id) }
         }
         let folders = model.recentFolders(for: .claude, limit: 12).map { item in
             Entry(id: "folder-" + item.folder.path, group: .start, symbol: "folder", title: item.folder.folderName, place: model.paths.displayPath(item.folder.deletingLastPathComponent()),
-                  account: item.account) { model.startSession(accountId: item.account.id, folder: item.folder) }
+                  whose: .account(item.account)) { model.startSession(accountId: item.account.id, folder: item.folder) }
         }
         let accounts = model.accounts.map { account in
             Entry(id: account.id.uuidString, group: .accounts, symbol: "person.crop.circle", title: model.displayName(account), keys: "Account") { model.openPage(.account(account.id)) }
@@ -246,24 +266,28 @@ struct CommandPalette: View {
             // Before anything's typed: what's waiting, the latest, then the usual places to go. The
             // one that's open is left out, so ⌘K and Return goes back to the one before.
             let others = conversations.filter { model.selectedSessions != [$0.session] }
-            return others.filter { $0.group == .waiting } + others.filter { $0.group == .recent }.prefix(5)
+            let open = zip(projects, places).filter { !$0.0.archived && $0.0.id != model.shownProject?.id }.map(\.1)
+            return others.filter { $0.group == .waiting } + open.prefix(3) + others.filter { $0.group == .recent }.prefix(5)
                 + folders.prefix(3) + actions.prefix(4)
         }
         // A session's link, pasted: open it, as whichever account it belongs to.
         if let id = RemoteSession.id(in: query) {
             return model.accounts.map { account in
-                Entry(id: "link-" + account.id.uuidString, group: .accounts, symbol: "laptopcomputer", title: "Open this session as \(model.displayName(account))", account: account) {
+                Entry(id: "link-" + account.id.uuidString, group: .accounts, symbol: "laptopcomputer", title: "Open this session as \(model.displayName(account))", whose: .account(account)) {
                     model.openRemoteSession(RemoteSession(id: id, name: ""), of: account.id)
                 }
             }
         }
         let remote = model.remoteSessions.map { item in
-            Entry(id: "remote-" + item.session.id, group: .recent, symbol: "laptopcomputer", title: item.session.name, place: "On another computer", account: item.account) { model.openRemoteSession(item.session, of: item.account.id) }
+            Entry(id: "remote-" + item.session.id, group: .recent, symbol: "laptopcomputer", title: item.session.name, place: "On another computer", whose: .account(item.account)) { model.openRemoteSession(item.session, of: item.account.id) }
         }
-        let all = conversations.enumerated().map { (40 - min($0, 40), $1) } + remote.map { (30, $0) } + actions.map { (20, $0) }
+        // What can be done with an agent comes before the conversations it has.
+        let all = places.map { (45, $0) } + conversations.enumerated().map { (40 - min($0, 40), $1) } + remote.map { (30, $0) } + actions.map { ($0.agent == nil ? 20 : 45, $0) }
             + folders.map { folder in (10, named(folder, "New session in \(folder.title)")) } + accounts.map { (10, $0) }
         let found = all.compactMap { weight, entry -> (score: Int, weight: Int, entry: Entry)? in
-            FuzzyMatch.score(query, in: "\(entry.title) \(entry.place) \(entry.account.map(model.displayName) ?? "")").map { ($0, weight, entry) }
+            // In its own name counts for more than in where it is.
+            let named = FuzzyMatch.score(query, in: entry.title).map { $0 + 12 }, anywhere = FuzzyMatch.score(query, in: "\(entry.title) \(entry.place) \(model.name(entry.whose))")
+            return [named, anywhere].compactMap { $0 }.max().map { ($0, weight, entry) }
         }
         // Once something matches whole words, letters scattered through a name are only noise.
         let best = found.map(\.score).max() ?? 0
@@ -273,12 +297,14 @@ struct CommandPalette: View {
 
     /// The same row under a name that says what it does, when it isn't under its heading.
     private func named(_ entry: Entry, _ title: String) -> Entry {
-        Entry(id: entry.id, group: entry.group, symbol: entry.symbol, title: title, place: entry.place, account: entry.account, run: entry.run)
+        Entry(id: entry.id, group: entry.group, symbol: entry.symbol, title: title, place: entry.place, whose: entry.whose, agent: entry.agent, run: entry.run)
     }
 
     private var actions: [Entry] {
         var list = [
             Entry(id: "new", symbol: "square.and.pencil", title: "New session", keys: "⌘N") { model.openNewSession() },
+            Entry(id: "newProject", symbol: "plus.square.on.square", title: "New project", keys: "⌥⌘N") { model.makeProject() },
+            Entry(id: "projects", symbol: "square.stack.3d.up", title: "Projects", keys: "⌥⌘P") { model.openPage(.projects) },
             Entry(id: "terminal", symbol: "apple.terminal", title: "New terminal") { model.openNewSession(kind: .terminal) },
             Entry(id: "history", symbol: "clock", title: "All conversations") { model.openPage(.history(nil)) },
             Entry(id: "schedules", symbol: "calendar", title: "Scheduled sessions") { model.openPage(.schedules) },
@@ -286,21 +312,39 @@ struct CommandPalette: View {
             Entry(id: "grid", symbol: "square.grid.2x2", title: "Show running conversations side by side") { model.showRunningSideBySide() },
             Entry(id: "accounts", symbol: "person.2", title: "Accounts") { model.openPage(.home) },
             Entry(id: "account", symbol: "person.badge.plus", title: "Add an account", keys: "⇧⌘N") { model.pendingAddAccount = true },
+            Entry(id: "agents", symbol: "square.on.square", title: "Other agents", place: "Codex, Grok and Gemini") { model.openSettings(.agents) },
             Entry(id: "settings", symbol: "gearshape", title: "Settings", keys: "⌘,") { model.openSettings() },
             Entry(id: "sidebar", symbol: "sidebar.left", title: model.sidebarShown ? "Hide the sidebar" : "Show the sidebar", keys: "⌃⌘S") {
                 withAnimation(.easeOut(duration: 0.18)) { model.sidebarShown.toggle() }
             },
         ]
+        let ready = model.makersShown.filter { model.crew.status($0).isReady }
+        list.insert(contentsOf: ready.map { maker in Entry(id: "start-" + maker.rawValue, title: "New session with \(maker.name)", agent: maker) { model.openNewSession(accountId: maker.lane) } }, at: 1)
         if !model.waiting.isEmpty { list.insert(Entry(id: "next", symbol: "hand.raised", title: "Next that needs you", keys: "⌘J") { model.openNextWaiting() }, at: 0) }
-        if let id = model.focusedSession, model.canChat(id) {
+        if let id = model.focusedSession, model.canChat(id) || model.maker(of: id) != .claude {
             let chat = model.showsChat(id)
-            list.append(Entry(id: "toggle", symbol: chat ? "apple.terminal" : "text.bubble", title: chat ? "Show the terminal" : "Show the chat", keys: "⌥⌘T") { model.toggleChat(id) })
+            if model.canChat(id) { list.append(Entry(id: "toggle", symbol: chat ? "apple.terminal" : "text.bubble", title: chat ? "Show the terminal" : "Show the chat", keys: "⌥⌘T") { model.toggleChat(id) }) }
             list.append(Entry(id: "details", symbol: "info.circle", title: "Conversation details", keys: "⌘I") { BarState.shared.details = id })
             if chat { list.append(Entry(id: "changes", symbol: "plus.forwardslash.minus", title: "See what changed", place: "This conversation") { model.chat(id).panel = .changes(nil) }) }
         }
+        if let id = model.focusedSession, let record = model.record(id), record.kind == .claude, model.showsChat(id) {
+            list.append(Entry(id: "agent", symbol: "slider.horizontal.3", title: "Choose the agent and model", place: "This conversation", keys: "⌥⌘M") { model.chooseAgent(id) })
+            for choice in model.others(for: record) {
+                let whose = choice.account.flatMap(model.account).map(Whose.account)
+                list.append(Entry(id: "over-\(choice.maker.rawValue)-\(choice.account?.uuidString ?? "")", title: "Go on with \(choice.maker.name)", place: "This conversation", whose: whose, agent: choice.maker) { model.choose(choice, for: id) })
+            }
+        }
+        if let project = model.shownProject {
+            let name = "In “\(project.name)”"
+            if !project.paused { list.append(Entry(id: "newChat", symbol: "plus.bubble", title: "New chat in this project", place: name, keys: "⌃⌘N") { model.newChat(in: project.id) }) }
+            for (tab, symbol) in [(OverviewTab.context, "doc.on.doc"), (.instructions, "text.book.closed"), (.memory, "note.text"), (.scheduled, "calendar")] {
+                list.append(Entry(id: "overview-" + tab.rawValue, symbol: symbol, title: "Project \(tab.rawValue)", place: name) { model.openOverview(project.id, at: tab) })
+            }
+            list.append(Entry(id: "projectSettings", symbol: "slider.horizontal.3", title: "Project settings", place: name) { ProjectDesk.shared.settings = project.id })
+        }
         if let id = model.focusedSession, let record = model.record(id) {
             list.append(Entry(id: "pin", symbol: "pin", title: record.pinned ? "Unpin this conversation" : "Pin this conversation") { model.setPinned(id, !record.pinned) })
-            if record.hasConversation { list.append(Entry(id: "markdown", symbol: "square.and.arrow.down", title: "Save this conversation as Markdown") { model.saveAsMarkdown(id) }) }
+            if model.canSave(record) { list.append(Entry(id: "markdown", symbol: "square.and.arrow.down", title: "Save this conversation as Markdown") { model.saveAsMarkdown(id) }) }
         }
         for (name, grouping) in [("by account", SidebarArrangement.Grouping.account), ("by project", .project), ("by day", .none)] where grouping != model.preferences.sidebar.grouping {
             list.append(Entry(id: "group-" + grouping.rawValue, symbol: "sidebar.left", title: "Group conversations \(name)") { model.updatePreferences { $0.sidebar.grouping = grouping } })

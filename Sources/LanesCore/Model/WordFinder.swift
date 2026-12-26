@@ -3,13 +3,14 @@ import Foundation
 /// Finds a thing by what someone would call it. Every word typed must start a word of its name, or
 /// of the other words it goes by.
 public enum WordFinder {
-    /// Higher is better; nil doesn't match. A match in the name counts for more.
+    /// Higher is better; nil doesn't match. A match in the name counts for more, unless it's only how the
+    /// word begins: "openai" isn't about opening something.
     public static func score(_ query: String, name: String, words: String = "") -> Int? {
         let typed = split(query), name = split(name), others = split(words)
         guard !typed.isEmpty else { return nil }
         var total = 0
         for word in typed {
-            guard let best = [score(word, in: name).map { $0 * 3 }, score(word, in: others)].compactMap({ $0 }).max() else { return nil }
+            guard let best = [score(word, in: name).map { $0 > 2 ? $0 * 3 : $0 }, score(word, in: others)].compactMap({ $0 }).max() else { return nil }
             total += best
         }
         // Of two that match alike, the shorter name is the closer one.

@@ -59,11 +59,20 @@ extension PanelContent: Identifiable {
         case .task(let id, _): "task " + id
         case .helper(let file, _): "helper " + file
         case .site(let url): "site " + url.absoluteString
+        case .overview: "overview"
+        case .inside: "inside"
+        case .chat(let id): "chat " + id.uuidString
         }
     }
 
+    /// Its name on a tab.
+    @MainActor func title(_ model: AppModel) -> String { if case .chat(let id) = self { model.title(of: id) } else { title } }
+
     var title: String {
         switch self {
+        case .overview: "Overview"
+        case .inside: "In this chat"
+        case .chat: "Chat"
         case .file(let link): link.title
         case .changes: "Changes"
         case .reading(_, let text): Self.firstWords(text)
@@ -98,19 +107,26 @@ struct SidePanel: View {
             }
         }
         .environment(\.paneInstead, instead)
-        .background(Theme.surface)
+        // A chat keeps the look it has everywhere: the page's own colour, with an edge round it.
+        .background(isChat ? Theme.canvas : Theme.surface)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+        .overlay { if isChat { RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.line, lineWidth: 1).allowsHitTesting(false) } }
         .accessibilityElement(children: .contain).accessibilityLabel("Beside the chat")
     }
 
+    private var isChat: Bool { if case .chat = content { true } else { false } }
+
     @ViewBuilder private func pane(_ content: PanelContent, shown: Bool) -> some View {
         switch content {
-        case .file(let link): FilePane(link: link, content: content, chat: chat, shown: shown)
+        case .file(let link): FilePane(link: link, content: content, chat: chat, shown: shown).modifier(CountsAsOpened(link: link, chat: chat.id, shown: shown))
         case .changes(let path): ChangesPane(path: path, content: content, chat: chat, shown: shown)
         case .reading(_, let text): ReadingPane(text: text, content: content, chat: chat)
         case .task(let id, _): TaskPane(id: id, content: content, chat: chat, shown: shown)
         case .site(let url): SitePane(url: url, content: content, chat: chat, shown: shown)
         case .helper(let file, _): HelperPane(file: file, content: content, chat: chat, shown: shown)
+        case .inside: InsidePane(content: content, chat: chat, shown: shown)
+        case .overview: OverviewPane(chat: chat, content: content, shown: shown)
+        case .chat(let id): ProjectChatPane(id: id, content: content, host: chat, shown: shown)
         }
     }
 }
@@ -122,6 +138,7 @@ extension EnvironmentValues {
 
 /// A pane's header: what's open (its name, or tabs once there are several), its few actions, close.
 struct PaneBar<Detail: View, Actions: View>: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.paneInstead) private var instead
     let chat: ChatStore
     let content: PanelContent
@@ -131,15 +148,16 @@ struct PaneBar<Detail: View, Actions: View>: View {
     var body: some View {
         let tabs = chat.opened.count > 1
         HStack(spacing: 2) {
-            if instead {
-                Button { chat.panel = nil } label: { Image(systemName: "chevron.left") }
+            // From something opened out of the Overview, the way back leads there first.
+            if instead, chat.opened.first != .overview || content == .overview {
+                Button { chat.closePanel() } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(PaneButtonStyle()).help("Back to the chat (Escape)").accessibilityLabel("Back to the chat")
             }
             if tabs {
                 PaneTabs(chat: chat, content: content)
             } else {
                 HStack(spacing: 8) {
-                    Text(Redaction.text(content.title)).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink)
+                    Text(Redaction.text(content.title(model))).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink)
                         .lineLimit(1).truncationMode(.middle).layoutPriority(1)
                     detail
                 }
@@ -148,7 +166,7 @@ struct PaneBar<Detail: View, Actions: View>: View {
             }
             actions
             if !instead {
-                Button { chat.panel = nil } label: { Image(systemName: "xmark") }
+                Button { chat.closePanel() } label: { Image(systemName: "xmark") }
                     .buttonStyle(PaneButtonStyle()).help("Close (Escape)").accessibilityLabel("Close the panel")
             }
         }
@@ -160,15 +178,32 @@ struct PaneBar<Detail: View, Actions: View>: View {
 private struct PaneTabs: View {
     let chat: ChatStore
     let content: PanelContent
+    @State private var room: CGFloat = 400
+    @State private var more = ScrollEnds()
 
     var body: some View {
+        // The Overview is always there to go back to, and takes no room from what's open now.
+        let back = chat.opened.first == .overview && content != .overview
+        HStack(spacing: 0) {
+            if back {
+                Button { chat.panel = .overview } label: { Image(systemName: "chevron.left") }
+                    .buttonStyle(PaneButtonStyle()).help("Back to the Overview (Escape)").accessibilityLabel("Back to the Overview")
+            }
+            tabs(chat.opened.filter { !back || $0 != .overview })
+        }
+    }
+
+    private func tabs(_ opened: [PanelContent]) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(chat.opened) { tab in PaneTab(tab: tab, open: tab.id == content.id, chat: chat).id(tab.id) }
+                    ForEach(opened) { tab in PaneTab(tab: tab, open: tab.id == content.id, chat: chat, room: room).id(tab.id) }
                 }
                 .frame(height: 36)
+                .onGeometryChange(for: ScrollEnds.self) { [room] in ScrollEnds($0.frame(in: .named("tabs")), in: room) } action: { more = $0 }
             }
+            .coordinateSpace(.named("tabs")).fading(more, before: 18, after: 18)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
             .onAppear { proxy.scrollTo(content.id) }
             .onChange(of: chat.panel?.id) { _, id in if let id { proxy.scrollTo(id) } }
         }
@@ -177,27 +212,31 @@ private struct PaneTabs: View {
 }
 
 private struct PaneTab: View {
+    @Environment(AppModel.self) private var model
     let tab: PanelContent
     let open: Bool
     let chat: ChatStore
+    /// For all the tabs: the open one never takes more, so its name and its × are in view.
+    let room: CGFloat
     @State private var hovering = false
 
     var body: some View {
+        let title = tab.title(model), stays = tab == .overview, most: CGFloat = min(chat.opened.count > 2 ? 150 : 210, max(48, room - 33))
         HStack(spacing: 4) {
             Button { chat.panel = tab } label: {
-                Text(Redaction.text(tab.title)).font(.system(size: 12.5, weight: open ? .medium : .regular))
+                Text(Redaction.text(title)).font(.system(size: 12.5, weight: open ? .medium : .regular))
                     .foregroundStyle(open || hovering ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(Theme.inkSecondary))
-                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 150).fixedSize()
-                    .padding(.leading, 9).frame(height: 24).contentShape(Rectangle())
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: most).fixedSize()
+                    .padding(.leading, 9).padding(.trailing, stays ? 9 : 0).frame(height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(open ? .isSelected : [])
-            Button { chat.closeTab(tab) } label: {
+            if !stays { Button { chat.closeTab(tab) } label: {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.inkSecondary)
                     .frame(width: 16, height: 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain).opacity(open || hovering ? 1 : 0).padding(.trailing, 4)
-            .help("Close \(tab.title)").accessibilityLabel("Close \(tab.title)")
+            .help("Close \(title)").accessibilityLabel("Close \(title)") }
         }
         .background(open ? AnyShapeStyle(Theme.selected) : hovering ? AnyShapeStyle(Theme.hover) : AnyShapeStyle(.clear),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -261,6 +300,23 @@ struct Article: View {
 
 /// Where a file or folder can be opened.
 enum OpenIn {
+    /// Whether opening a file would start something instead of showing it. An agent can have made it, and macOS only asks
+    /// about files that came from somewhere else: these are shown in the Finder, never opened with a click in Lanes.
+    static func starts(_ url: URL) -> Bool {
+        let real = url.resolvingSymlinksInPath(), kinds: Set = ["app", "command", "tool", "terminal", "fileloc", "inetloc", "jar", "workflow", "action", "pkg", "mpkg", "prefpane", "saver", "mobileconfig", "webloc", "url", "term"]
+        var isFolder: ObjCBool = false
+        return kinds.contains(url.pathExtension.lowercased()) || kinds.contains(real.pathExtension.lowercased())
+            || (FileManager.default.fileExists(atPath: real.path, isDirectory: &isFolder) && !isFolder.boolValue && FileManager.default.isExecutableFile(atPath: real.path))
+    }
+
+    /// Shows a folder in the Finder. One that macOS takes for a single thing, as it does an app, would be opened by that,
+    /// and an app would start: that one is only pointed at.
+    static func finder(_ folder: URL) {
+        if isPackage(folder) { NSWorkspace.shared.activateFileViewerSelecting([folder]) } else { NSWorkspace.shared.open(folder) }
+    }
+
+    static func isPackage(_ folder: URL) -> Bool { NSWorkspace.shared.isFilePackage(atPath: ProjectKey.realPath(folder).path) }
+
     static func defaultApp(for url: URL) -> String? {
         NSWorkspace.shared.urlForApplication(toOpen: url).map { $0.deletingPathExtension().lastPathComponent }
     }

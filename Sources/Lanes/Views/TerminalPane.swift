@@ -86,26 +86,53 @@ struct SessionGrid: View {
         let open = model.selectedSessions
         let filled = open.count > 1 ? open.first { $0 == model.filledPane } : nil
         let ids = filled.map { [$0] } ?? open
-        let cards = ids.count > 1
-        GeometryReader { geo in
+        // Several at one task: a line over them says what it is, and its results take the panes' place when they're compared.
+        let run = model.togetherOnBar, comparing = run != nil && model.together.comparing == run?.id
+        VStack(spacing: 0) {
+            if let run { TogetherBar(run: run) }
+            // Hidden, not removed: the conversations stay as they were left.
+            panes(ids, run).opacity(comparing ? 0 : 1).disabled(comparing).allowsHitTesting(!comparing).accessibilityHidden(comparing)
+                .overlay { if comparing, let run { CompareView(run: run).id(run.id).transition(.opacity) } }
+                .animation(.easeOut(duration: 0.16), value: comparing)
+        }
+        .background(ids.count > 1 && !comparing ? Theme.chrome : Theme.canvas)
+        .onChange(of: open) { old, new in
+            // Another one opened: show it, beside the rest.
+            if new.contains(where: { !old.contains($0) }) { model.filledPane = nil }
+            // One of a task's conversations was opened by itself: that's what's wanted, not the results.
+            if model.together.comparing != nil, model.together.comparing != run?.id || new.count < old.count { model.together.comparing = nil }
+            if let last = new.last, new.count > old.count || !new.contains(where: { $0 == model.focusedPane }) { model.focusedPane = last }
+        }
+        .onAppear { if model.focusedPane == nil { model.focusedPane = open.first } }
+    }
+
+    private static let leastHeight: CGFloat = 230
+
+    private func panes(_ ids: [UUID], _ run: TogetherRun?) -> some View {
+        return GeometryReader { geo in
             // The cards' bars sit level with the window's buttons, so the gap above them is a little smaller.
-            let layout = PaneLayout(count: ids.count, size: geo.size, top: Theme.barHeight / 2 - PaneHeader.height(compact: true) / 2, shares: dragging ?? shares)
+            let layout = PaneLayout(count: ids.count, size: geo.size, top: run != nil ? 2 : Theme.barHeight / 2 - PaneHeader.height(compact: true) / 2, shares: dragging ?? shares)
+            // Where several at one task would each have room for little more than its box, one shows at a time: the marks on the bar lead to the others.
+            let alone = run != nil && layout.frames.contains { $0.height < Self.leastHeight } ? ids.first { $0 == model.focusedPane } ?? ids.first : nil, cards = ids.count > 1 && alone == nil
             ZStack(alignment: .topLeading) {
                 // Always the same list, so a conversation keeps its place in the text and its cursor
                 // while others open and close around it.
                 ForEach(Array(ids.enumerated()), id: \.element) { index, id in
                     let frame = cards && layout.frames.indices.contains(index) ? layout.frames[index] : CGRect(origin: .zero, size: geo.size)
                     SessionPane(sessionId: id, compact: cards)
-                        .environment(\.barInset, index == 0 && barInset > 0 ? barInset - frame.minX : 0)
+                        .environment(\.barInset, index == 0 && barInset > 0 && run == nil ? barInset - frame.minX : 0)
                         .frame(width: max(0, frame.width), height: max(0, frame.height))
                         .clipShape(RoundedRectangle(cornerRadius: cards ? Theme.radius : 0, style: .continuous))
                         .overlay { if cards { CardEdge(focused: model.focusedPane == id) } }
+                        .modifier(Lands(index: index, isNew: run.map { Date().timeIntervalSince($0.made) < 2 } ?? false))
                         .offset(x: frame.minX, y: frame.minY)
+                        .opacity(alone == nil || alone == id ? 1 : 0).allowsHitTesting(alone == nil || alone == id).accessibilityHidden(alone != nil && alone != id)
                 }
                 if cards {
                     ForEach(layout.dividers) { divider in edge(divider, layout) }
                 }
             }
+            .onChange(of: alone != nil, initial: true) { _, one in if model.together.oneAtATime != one { model.together.oneAtATime = one } }
             .background {
                 FocusWatch { point in
                     // The ⌘K panel lies over the panes: a cursor there says nothing about which one you're in.
@@ -114,13 +141,6 @@ struct SessionGrid: View {
                 }
             }
         }
-        .background(cards ? Theme.chrome : Theme.canvas)
-        .onChange(of: open) { old, new in
-            // Another one opened: show it, beside the rest.
-            if new.contains(where: { !old.contains($0) }) { model.filledPane = nil }
-            if let last = new.last, new.count > old.count || !new.contains(where: { $0 == model.focusedPane }) { model.focusedPane = last }
-        }
-        .onAppear { if model.focusedPane == nil { model.focusedPane = open.first } }
     }
 
     private func edge(_ divider: PaneLayout.Divider, _ layout: PaneLayout) -> some View {
@@ -234,7 +254,9 @@ struct SessionPane: View {
     var body: some View {
         let session = model.terminals[sessionId]
         VStack(spacing: 0) {
-            PaneHeader(sessionId: sessionId, compact: compact, inOwnWindow: inOwnWindow)
+            if !compact, let project = model.projectLed(by: sessionId) {
+                ProjectHeader(project: project, chat: model.chat(sessionId), conversation: sessionId, inOwnWindow: inOwnWindow)
+            } else { PaneHeader(sessionId: sessionId, compact: compact, inOwnWindow: inOwnWindow) }
             // Above the terminal, never under it: the terminal view is opaque.
             ForEach(session?.notices ?? [], id: \.self) { Notice(kind: .warning, text: $0).padding(.horizontal, 8).padding(.bottom, 8) }
             if let failure = session?.startFailure { Notice(kind: .error, text: failure).padding(.horizontal, 8).padding(.bottom, 8) }
@@ -309,8 +331,8 @@ struct OpenFolderMenu: View {
 
     @ViewBuilder private func places(_ folder: URL) -> some View {
         ForEach(editors) { editor in Button(editor.name) { OpenIn.open(folder, with: editor.app) } }
-        Button("Finder") { NSWorkspace.shared.open(folder) }
-        if let accountId = model.terminals[sessionId]?.accountId ?? model.records.first(where: { $0.id == sessionId })?.accountId {
+        Button("Finder") { OpenIn.finder(folder) }
+        if let own = model.terminals[sessionId]?.accountId ?? model.record(sessionId)?.accountId, let accountId = model.account(own)?.id ?? model.lastAccount(for: folder) ?? model.accounts.first?.id {
             Button("A Lanes Terminal") { model.startTerminal(accountId: accountId, folder: folder) }
         }
         if let page = model.reports[sessionId]?.repositoryURL {

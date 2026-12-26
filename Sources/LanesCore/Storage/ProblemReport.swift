@@ -8,7 +8,8 @@ public enum ProblemReport {
         for path in Set([home.standardizedFileURL.path, ProjectKey.realPath(home).path]) where path.count > 1 { out = out.replacingOccurrences(of: path, with: "~") }
         let rules = [(#"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+"#, "<email>"),
                      (#"/Users/[^/\s"']+"#, "/Users/<name>"),
-                     (#"(sk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}"#, "<key>"),
+                     (#"\b(sk|xai|gsk|ghp|gho|ghs|glpat|github_pat|xox[abp])[-_][A-Za-z0-9_-]{8,}"#, "<key>"),
+                     (#"\b(AIza|AKIA|ya29\.)[A-Za-z0-9_-]{12,}|\beyJ[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]+)*|(?<=[Bb]earer )\S+"#, "<key>"),
                      (#"session_[A-Za-z0-9]{8,}"#, "<session>"),
                      // A message on screen names the conversation it's about.
                      (#"“[^”\n]+”"#, "“<name>”"),

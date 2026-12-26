@@ -41,6 +41,39 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var unread = false
     /// The conversation this one was branched off from, until Claude Code has saved it as its own.
     public var branchOf: String?
+    /// Who has the conversation now.
+    public var maker = Maker.claude
+    /// The other makers' own ids for it, by maker: each carries on with its own when it's back.
+    public var threads: [String: String] = [:]
+    /// What the maker that has it now was set to. Claude Code keeps its own.
+    public var model: String?
+    public var effort: String?
+    public var mode: String?
+    /// When the maker that has it now took over; nil when it had it from the start.
+    public var since: Date?
+    /// Begun outside Lanes, and nothing was said to it from here yet: how recent what Lanes shows of it is.
+    public var asOf: Date?
+    /// It began with several agents at once: they share this.
+    public var together: UUID?
+    /// It may look around and answer, and change nothing.
+    public var onlyLooks = false
+    /// The conversation it was opened from, to help beside it.
+    public var beside: UUID?
+
+    /// Up to when it has been told about that one.
+    public var heard: Date?
+    /// The project it belongs to, and whether its work there is done.
+    public var project: UUID?
+    public var resolved = false
+    /// The conversation where the person talks to that project.
+    public var leads = false
+    /// Its project gives each chat a copy of its own, and why this one works in the folder itself all the same.
+    public var noCopy: ProjectCopy.WhyNot?
+
+    /// Another maker has it, or had a part in it: Lanes keeps what was said (`ChatLog`).
+    public var isShared: Bool { maker != .claude || !threads.isEmpty }
+    /// Claude had it at some point, so it belongs to the account that did, and no other Claude account can take it.
+    public var hasClaude: Bool { Maker(lane: accountId) == nil }
 
     /// What the sidebar calls it: the person's name for it, else Claude Code's, else the folder's
     /// (for a terminal, numbered when another of the account's terminals has that name).
@@ -95,6 +128,21 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         pinned = (try? values.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
         unread = (try? values.decodeIfPresent(Bool.self, forKey: .unread)) ?? false
         branchOf = (try? values.decodeIfPresent(String.self, forKey: .branchOf)) ?? nil
+        maker = (try? values.decodeIfPresent(Maker.self, forKey: .maker)) ?? .claude
+        threads = (try? values.decodeIfPresent([String: String].self, forKey: .threads)) ?? [:]
+        model = (try? values.decodeIfPresent(String.self, forKey: .model)) ?? nil
+        effort = (try? values.decodeIfPresent(String.self, forKey: .effort)) ?? nil
+        mode = (try? values.decodeIfPresent(String.self, forKey: .mode)) ?? nil
+        since = (try? values.decodeIfPresent(Date.self, forKey: .since)) ?? nil
+        asOf = (try? values.decodeIfPresent(Date.self, forKey: .asOf)) ?? nil
+        together = (try? values.decodeIfPresent(UUID.self, forKey: .together)) ?? nil
+        onlyLooks = (try? values.decodeIfPresent(Bool.self, forKey: .onlyLooks)) ?? false
+        beside = (try? values.decodeIfPresent(UUID.self, forKey: .beside)) ?? nil
+        heard = (try? values.decodeIfPresent(Date.self, forKey: .heard)) ?? nil
+        project = (try? values.decodeIfPresent(UUID.self, forKey: .project)) ?? nil
+        resolved = (try? values.decodeIfPresent(Bool.self, forKey: .resolved)) ?? false
+        leads = (try? values.decodeIfPresent(Bool.self, forKey: .leads)) ?? false
+        noCopy = (try? values.decodeIfPresent(ProjectCopy.WhyNot.self, forKey: .noCopy)) ?? nil
     }
 }
 

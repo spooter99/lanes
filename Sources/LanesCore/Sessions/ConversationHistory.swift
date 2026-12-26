@@ -12,6 +12,10 @@ public struct ConversationHistory: Equatable, Sendable {
         public var folder: String
         public var lastUsed: Date
         public var size: Int
+
+        public init(id: String, title: String, folder: String, lastUsed: Date, size: Int) {
+            (self.id, self.title, self.folder, self.lastUsed, self.size) = (id, title, folder, lastUsed, size)
+        }
     }
 
     public private(set) var entries: [String: Entry] = [:]
@@ -72,7 +76,7 @@ public struct ConversationHistory: Equatable, Sendable {
                        let message = o["message"] as? [String: Any] {
                         let text = message["content"] as? String
                             ?? (message["content"] as? [[String: Any]])?.first { $0["type"] as? String == "text" }?["text"] as? String
-                        if let text = text.map(ChatTranscript.tidy), !text.isEmpty, !text.hasPrefix("<"), !text.hasPrefix("[Request") { said = clean(text) }
+                        if let text = text.map({ ChatTranscript.tidy(Handover.words(in: $0)) }), !text.isEmpty, !text.hasPrefix("<"), !text.hasPrefix("[Request") { said = clean(text) }
                     }
                 default: break
                 }

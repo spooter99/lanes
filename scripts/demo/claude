@@ -37,14 +37,38 @@ if a[:1]==["/plugin"]: print("\n  Plugins\n\n  Discover   Installed   Marketplac
 def opt(n): return a[a.index(n)+1] if n in a else None
 # How it was started, for tests.
 os.makedirs(os.environ["CLAUDE_CONFIG_DIR"],exist_ok=True); open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"started-with.json"),"w").write(json.dumps(a))
-sid=opt("--session-id") or opt("--resume"); cwd=os.path.realpath(os.getcwd())
+sid=opt("--session-id") or opt("--resume"); cwd=os.path.realpath(os.getcwd()); copy=None; home_=os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"projects")
+def git(*x): return subprocess.run(["git","-C",cwd,*x],capture_output=True,text=True)
+top=git("rev-parse","--show-toplevel").stdout.strip() if opt("--worktree") else ""
+if top:
+    # Its own copy of the project, where the real one puts it. (In a made-up project without a real git there's none.)
+    place=os.path.join(top,".claude/worktrees",opt("--worktree")); inside=os.path.relpath(cwd,top)
+    made=git("worktree","add","-q","-b","worktree-"+opt("--worktree"),place,"HEAD")
+    if made.returncode: sys.exit("Error creating worktree: "+made.stderr.strip())
+    copy=place; cwd=os.path.normpath(os.path.join(place,inside)); os.makedirs(cwd,exist_ok=True)
+elif opt("--resume") and os.path.isdir(home_):
+    # A conversation that worked in one goes back to it.
+    for d in os.listdir(home_):
+        old=os.path.join(home_,d,sid+".jsonl")
+        if "claude-worktrees" in d and os.path.exists(old):
+            there=next((json.loads(l)["cwd"] for l in open(old) if '"cwd"' in l),cwd)
+            if os.path.isdir(there): cwd=there; copy=there
+os.chdir(cwd)
 f=os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"projects",re.sub(r"[^A-Za-z0-9]","-",cwd),sid+".jsonl")
+if opt("--resume") and "--fork-session" not in a and not os.path.exists(f): sys.exit("No conversation found with session ID: "+sid)
 # What it was started with, for tests to look at.
 os.makedirs(os.environ["CLAUDE_CONFIG_DIR"],exist_ok=True); open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"last-settings.json"),"w").write(opt("--settings") or "")
 # A branch: the whole conversation under its new id.
 if "--fork-session" in a: shutil.copy(os.path.join(os.path.dirname(f),opt("--resume")+".jsonl"),f)
 def status(s,**k): sys.stdout.write("\x1b]7501;state="+s+"".join(f":{x}={y}" for x,y in k.items())+"\x07"); sys.stdout.flush()
+remote=[None]; session_file=os.path.join(os.environ["CLAUDE_CONFIG_DIR"],"sessions",str(os.getpid())+".json")
+def connect(on):
+    remote[0]="session_"+uuid.uuid4().hex[:20] if on else None; os.makedirs(os.path.dirname(session_file),exist_ok=True)
+    json.dump({"pid":os.getpid(),"sessionId":sid,**({"bridgeSessionId":remote[0]} if on else {})},open(session_file,"w"))
+if "--remote-control" in a: connect(True)
 def out(s): sys.stdout.write(s.replace("\n","\r\n")); sys.stdout.flush()
+# The answers after "1. Yes", wrapped under themselves as Claude Code does.
+def rows(w,*all): return "".join(textwrap.fill(t,max(20,w-1),initial_indent=f"   {n}. ",subsequent_indent="      ")+"\n" for n,t in enumerate(all,2))
 last=[None]
 if os.path.exists(f):
     for l in open(f): last[0]=json.loads(l).get("uuid") or last[0]
@@ -54,7 +78,7 @@ def rec(t,c,**k):
     open(f,"a").write(json.dumps(o,ensure_ascii=False)+"\n")
 def report():
     s=json.loads(opt("--settings") or "{}").get("statusLine")
-    if s: subprocess.run(s["command"],shell=True,input=json.dumps({"session_id":sid,"version":"2.1.355" if "app" in cwd else "2.1.358","model":{"display_name":"Opus 5.6"},"effort":{"level":"high"},"context_window":{"used_percentage":38},"cost":{"total_lines_added":47,"total_lines_removed":12},"workspace":{"repo":{"host":"github.com","owner":"acme","name":"shop"}},"pr":{"number":128,"url":"https://github.com/acme/shop/pull/128","review_state":"approved"} if "shop" in cwd else None,"rate_limits":{"five_hour":{"used_percentage":38,"resets_at":time.time()+7000},"seven_day":{"used_percentage":21,"resets_at":time.time()+300000}}}).encode(),stdout=subprocess.DEVNULL)
+    if s: subprocess.run(s["command"],shell=True,input=json.dumps({"session_id":sid,"version":"2.1.355" if "app" in cwd else "2.1.358","model":{"display_name":(opt("--model") or "opus").capitalize()+" 5.6"},"effort":{"level":opt("--effort") or "high"},**({"worktree":{"name":os.path.basename(copy),"path":copy,"branch":"worktree-"+os.path.basename(copy)}} if copy else {}),"context_window":{"used_percentage":38},"cost":{"total_lines_added":47,"total_lines_removed":12},"workspace":{"repo":{"host":"github.com","owner":"acme","name":"shop"}},"pr":{"number":128,"url":"https://github.com/acme/shop/pull/128","review_state":"approved"} if "shop" in cwd else None,"rate_limits":{"five_hour":{"used_percentage":38,"resets_at":time.time()+7000},"seven_day":{"used_percentage":21,"resets_at":time.time()+300000}}}).encode(),stdout=subprocess.DEVNULL)
 def tool(name,inp,result="ok",details=None,wait=.7):
     t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":name,"input":inp}]); time.sleep(wait)
     rec("user",[{"type":"tool_result","tool_use_id":t,"content":result}],**({"toolUseResult":details} if details else {}))
@@ -229,6 +253,73 @@ threading.Timer(60,s.shutdown).start(); s.serve_forever()"""],cwd=cwd,stdout=ope
     tool("TaskUpdate",{"taskId":"2","status":"completed"},wait=.05); tool("TaskUpdate",{"taskId":"3","status":"in_progress"},wait=.05)
     say("## Why it was a cent off\n\nEach line was rounded **before** they were added up, so three lines of $8.165 came to $24.51 instead of $24.50. The sum is now rounded once, at the end, in `src/cart.ts`.\n\n- Orders with one line never showed it\n- Refunds call the same function, so they're right too\n\n```ts\nconst sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\nreturn round(sum)\n```\n\nThe site is running in the background, and a helper is checking the refund code. I'll add a test for three lines next, then run everything.")
     time.sleep(1.5); ended(hid,"Refunds call the same `round()`. One change fixes both.")
+class Lanes:
+    """The tools of a project's lead (`lanes-tools`), started and asked as the real one does it: MCP over its input and output."""
+    def __init__(s):
+        try: c=json.load(open(opt("--mcp-config")))["mcpServers"]["lanes"]
+        except (TypeError,OSError,KeyError): s.p=None; return
+        s.p=subprocess.Popen([c["command"],*c["args"]],env={**os.environ,**c["env"]},stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1); s.n=0
+        s.ask("server/discover"); s.names=[t["name"] for t in s.ask("tools/list")["tools"]]
+    def ask(s,method,**params):
+        s.n+=1; s.p.stdin.write(json.dumps({"jsonrpc":"2.0","id":s.n,"method":method,"params":{**params,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})+"\n")
+        while True:
+            o=json.loads(s.p.stdout.readline())
+            if o.get("id")==s.n: return o["result"]
+    def use(s,name,**given):
+        full="mcp__lanes__"+name; t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":full,"input":given}])
+        # What isn't allowed from the start is asked in manual mode, once.
+        if full not in allowed and mode[0]==0:
+            allowed.add(full); w=0; what=given.get("title") or given.get("chat") or name
+            status("blocked",kind="permission",msg=base64.b64encode(("approve "+full+": "+what).encode()).decode())
+            while not select.select([0],[],[],.15)[0]:
+                if w==os.get_terminal_size().columns: continue
+                w=os.get_terminal_size().columns; about=textwrap.fill("lanes - "+name.replace("_"," ")+"("+", ".join(f'{k}: "{str(v)[:40]}"' for k,v in given.items())+") (MCP)",max(20,w-1),initial_indent="   ",subsequent_indent="   ")
+                out("\x1b[2J\x1b[H"+"─"*w+"\n Tool use\n\n"+about+"\n\n Do you want to proceed?\n \x1b[34m❯ 1. Yes\x1b[0m\n"+rows(w,"Yes, and don't ask again for lanes - "+name.replace("_"," ")+" commands in this project","No")+"\n \x1b[2mesc to cancel\x1b[0m\n")
+            os.read(0,64); foot(); status("working")
+        r=s.ask("tools/call",name=name,arguments=given); text=r["content"][0]["text"]
+        rec("user",[{"type":"tool_result","tool_use_id":t,"content":text,"is_error":r.get("isError",False)}]); return text
+allowed=set()
+if "--allowedTools" in a:
+    for x in a[a.index("--allowedTools")+1:]:
+        if x.startswith("-"): break
+        allowed.update(x.split(","))
+lanes=Lanes()
+def plan():
+    """Leads a project: two chats for the launch, each with what it needs to know."""
+    codex="- Codex is ready" in lanes.use("list_agents")
+    for title,task in (("Launch checklist","Write the launch checklist, one line for each step, and save it with the project's files."),("Release notes","Write the release notes from what changed since the last version. Keep them short.")): lanes.use("start_chat",title=title,task=task,**({"agent":"codex"} if codex and title=="Release notes" else {}))
+    say("I split it in two, and both are under way:\n\n- **Launch checklist**: every step, in order\n- **Release notes**: what changed, in short\n\nI'll sum up when they're done.")
+told=set()
+def heard_of(msg):
+    """News from Lanes about the project's chats: what came out of each, and what's next."""
+    news=re.findall(r"^- \[(\w+)\] “(.+?)” (finished|stopped with a problem|waits for the person|reached its plan's limit)",msg,re.M); parts=[]
+    for chat,title,what in news:
+        if what=="finished": parts.append("**"+title+"** is done. "+lanes.use("read_chat",chat=chat).split("\n\n",1)[-1].split("\n")[0])
+        elif what=="waits for the person": parts.append("**"+title+"** needs you: open it to answer.")
+        else: parts.append("**"+title+"** "+what+".")
+    listed=lanes.use("list_chats"); told.update(n[1] for n in news)
+    going=re.findall(r"^\[\w+\] (.+)\n  .*, (?:working|starting|waits its turn)",listed,re.M)
+    # Done since: Lanes doesn't say it again once it's been read here.
+    for title,words in re.findall(r"^\[\w+\] (.+)\n  .*, done\n  Last words: (.+)",listed,re.M):
+        if title not in told: told.add(title); parts.append("**"+title+"** is done too. "+words.split(". ")[0].rstrip(".")+".")
+    say("\n\n".join(parts)+"\n\n"+("Still at work: "+", ".join(going)+"." if going else "Then I'll say whether it's ready." if any("waits" in n[2] for n in news) else "That's everything for now. Want me to put the two together on one page?" if len(news)<3 else "That's all of them."))
+def discount():
+    """Changes files in the folder, for real."""
+    cart,test=(os.path.join(cwd,"src",n) for n in ("cart.ts","cart.test.ts")); old=open(cart).read() if os.path.exists(cart) else "export function total(lines: Line[]) {\n  const sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\n  return round(sum)\n}\n"
+    tool("Read",{"file_path":cart},wait=1.2)
+    new=old if "codes" in old else old.replace("export function total(lines: Line[]) {","/** What each code takes off, as a share of the sum. */\nconst codes: Record<string, number> = { WELCOME10: 0.1, FRIENDS20: 0.2 }\n\nexport function total(lines: Line[], code?: string) {").replace("  return round(sum)","  const off = codes[code?.trim().toUpperCase() ?? ''] ?? 0\n  return round(sum * (1 - off))")
+    def write(path,before,text):
+        os.makedirs(os.path.dirname(path),exist_ok=True); open(path,"w").write(text); import difflib
+        lines=[l.rstrip("\n") for l in difflib.unified_diff(before.splitlines(True),text.splitlines(True),n=3)][2:]; hunks=[]
+        for l in lines:
+            m=re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)",l)
+            if m: hunks.append({"oldStart":int(m[1]),"newStart":int(m[2]),"lines":[]})
+            else: hunks[-1]["lines"].append(l)
+        tool("Edit" if before else "Write",{"file_path":path,"content":text},details={"filePath":path,"structuredPatch":hunks,**({} if before else {"type":"create","content":text})},wait=1)
+    write(cart,old,new); had=open(test).read() if os.path.exists(test) else ""
+    write(test,had,had+("" if "WELCOME10" in had else ("\n" if had else "import { total } from './cart'\n\n")+"test('a code comes off before rounding', () => {\n  expect(total([{ price: 8.165, qty: 3 }], 'WELCOME10')).toBe(22.05)\n})\n\ntest('an unknown code changes nothing', () => {\n  expect(total([{ price: 10, qty: 2 }], 'NOPE')).toBe(20)\n})\n\ntest('a code can be typed in small letters', () => {\n  expect(total([{ price: 10, qty: 2 }], ' friends20 ')).toBe(16)\n})\n"))
+    tool("Bash",{"command":"npm test","description":"Run the tests"},"ok",{"stdout":" \u2713 src/cart.test.ts (14 tests)\n\n Tests  14 passed (14)","stderr":""},wait=2)
+    say("`total()` takes a discount code now, and the code comes off the sum **before** it's rounded.\n\n- `WELCOME10` takes off 10%, `FRIENDS20` takes off 20%\n- Codes work in small letters and with a space around them\n- An unknown code changes nothing\n\nThe codes sit beside `total()` in `src/cart.ts`, since nothing else needs them yet. Three new tests cover it, and all 14 pass.")
 tty.setraw(0); out("\n  Claude Code (stand-in)\n\n  > "); time.sleep(float(os.environ.get("STANDIN_WAIT","0.3"))); foot(); status("idle"); report()
 buf=b""
 while True:
@@ -248,12 +339,39 @@ while True:
     if msg=="/model":
         out(" Select model\n\n \x1b[34m❯ 1. Opus\x1b[0m\n   2. Sonnet\n\n Enter to confirm · Esc to exit\n"); status("idle"); key=os.read(0,65536)
         out("  Kept the model.\n" if key==b"\x1b" else "  Changed the model.\n"); foot(); continue
+    if msg=="/remote-control":
+        # As the real one (2.1.358): it connects, asking first the first time; once connected its panel can disconnect.
+        w="─"*os.get_terminal_size().columns
+        if remote[0]:
+            at=2; rows=["Disconnect this session","Show QR code   Scan with your phone to open this session","Continue"]
+            while True:
+                out("\x1b[2J\x1b[H"+w+"\n Remote Control\n\n This session is available in the Claude mobile app and at\n https://claude.ai/code/"+remote[0]+".\n\n"+"".join(("\x1b[34m ❯ "+x+"\x1b[0m" if n==at else "   "+x)+"\n" for n,x in enumerate(rows))+"\n ↑/↓ to navigate · enter to select · esc to close\n"); status("idle"); key=os.read(0,64)
+                if key==b"\x1b[A": at=max(0,at-1)
+                elif key==b"\x1b[B": at=min(2,at+1)
+                else: break
+            if key==b"\r" and at==0: connect(False)
+            out("\x1b[2J\x1b[H"); foot(); continue
+        if os.environ.get("DEMO_REMOTE_ASKS"):
+            status("blocked",kind="question",msg=base64.b64encode(b"Remote Control").decode()); out(w+"\n Remote Control\n\n Take this session with you and pick up right where you left off on any device.\n\n \x1b[34m❯ 1. Enable Remote Control\x1b[0m\n   2. Never mind\n\n Enter to confirm · Esc to cancel\n")
+            if os.read(0,64)!=b"1": foot(); status("idle"); continue
+        time.sleep(.4); connect(True); foot(); status("idle"); continue
     if msg.startswith("/add-dir "):
         out("─"*os.get_terminal_size().columns+"\n Add directory to workspace\n\n   "+msg[9:]+"\n\n \x1b[34m❯ 1. Yes, for this session\x1b[0m\n   2. Yes, and remember this directory\n   3. No\n\n Enter to confirm · Esc to cancel\n"); status("idle"); os.read(0,64); foot(); continue
     if msg.startswith("/"): out("  (a screen of Claude Code's own)\n"); status("idle"); continue
     rec("user",msg); time.sleep(.6)
     rec("assistant",[{"type":"thinking","thinking":""}],thinkingDurationMs=3200)
-    if "slowly" in msg:
+    if msg.startswith("<project-update>") and lanes.p: heard_of(msg)
+    elif "Plan the launch" in msg and lanes.p: plan()
+    elif "ready to ship" in msg and lanes.p: lanes.use("start_chat",title="Run every test",task="Run the whole test suite and say what fails.",own_copy=False); say("Not known yet: a chat runs every test first.")
+    elif "every market" in msg and lanes.p:
+        for m in ("Germany","France","Spain","Italy","Japan","Brazil"): lanes.use("start_chat",title="Prices for "+m,task="Check the prices for "+m+" against the list, and say what's off.",own_copy=False)
+        say("Six checks: four are at work, and two wait for their turn.")
+    elif "launch checklist" in msg:
+        tool("Read",{"file_path":cwd+"/src/cart.ts"},wait=2); p=os.path.join(cwd,"Launch checklist.md"); text="# Launch checklist\n\n1. Freeze the code\n2. Run every test\n3. Check the prices\n4. Send the notes\n"
+        open(p,"w").write(text); tool("Write",{"file_path":p,"content":text},details={"filePath":p,"type":"create","content":text,"structuredPatch":[]},wait=2); say("The checklist has four steps, from freezing the code to sending the notes. Prices come last, since they change until the day before.")
+    elif "release notes" in msg: tool("Bash",{"command":"git log --oneline v1.3..","description":"Look at what changed"},"ok",{"stdout":"12 commits","stderr":""},wait=5); say("Twelve changes became five notes. The rounded totals come first: people asked about them most.")
+    elif "Check the prices" in msg: tool("Grep",{"pattern":"price"},wait=4+len(msg)%5); say("The prices match the list, apart from one rounded the wrong way.")
+    elif "slowly" in msg:
         tool("ReadNotifications",{},wait=.1)
         for i,(said,run) in enumerate([("Read the orders","cat orders.json"),("Add them up","npm run totals"),("Compare the two","npm run compare")]*2):
             t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Bash","input":{"command":run,"description":said}}]); nap(5)
@@ -270,6 +388,7 @@ while True:
         for n in range(12):
             tool("Bash",{"command":"npm test -- "+str(n),"description":"Run the tests"},"ok",{"stdout":"passed\n"*30,"stderr":""},wait=.2)
             say("\n\n".join("## Part %d.%d\n\nThe total was rounded **before** adding, so `%d` came out a cent off. "%(n,i,i)+"It goes on for a while, as answers do. "*(i%7)+"\n\n- one\n- two\n\n```ts\nconst sum = lines.reduce((a, l) => a + l.price, 0)\n```\n\n| Order | Total |\n|:--|--:|\n| %d | 24.50 |"%i for i in range(6)),wait=.12)
+    elif "discount" in msg: discount()
     elif "page" in msg:
         p=os.path.join(cwd,"receipt.html"); html=open(os.path.join(cwd,"receipt.html")).read() if os.path.exists(os.path.join(cwd,"receipt.html")) else "<h1>Receipt</h1>"
         open(p,"w").write(html); tool("Write",{"file_path":p,"content":html},details={"filePath":p,"type":"create","content":html,"structuredPatch":[]})
@@ -279,7 +398,12 @@ while True:
         t="toolu_"+uuid.uuid4().hex[:10]; rec("assistant",[{"type":"tool_use","id":t,"name":"Bash","input":{"command":"npm test","description":"Run the tests"}}])
         # Words already in the prompt stay there; the next key is the answer.
         while select.select([0],[],[],.1)[0]: buf+=os.read(0,65536)
-        status("blocked",kind="permission",msg=base64.b64encode(b"approve Bash: npm test").decode()); w=os.get_terminal_size().columns; out("\x1b[2J\x1b[H"+"─"*w+"\n Bash command\n Run the tests\n\n"+"╌"*w+"\n npm test\n"+"╌"*w+"\n\n Do you want to proceed?\n \x1b[34m❯ 1. Yes\x1b[0m\n   2. Yes, and don't ask again for npm test commands in this project\n   3. No\n\n \x1b[2mtab to amend · esc to cancel\x1b[0m\n"); os.read(0,64); status("working"); time.sleep(2)
+        status("blocked",kind="permission",msg=base64.b64encode(b"approve Bash: npm test").decode()); w=0
+        # Drawn again when its terminal gets another width, as Claude Code does.
+        while not select.select([0],[],[],.15)[0]:
+            if w!=os.get_terminal_size().columns: w=os.get_terminal_size().columns; out("\x1b[2J\x1b[H"+"─"*w+"\n Bash command\n Run the tests\n\n"+"╌"*w+"\n npm test\n"+"╌"*w+"\n\n Do you want to proceed?\n \x1b[34m❯ 1. Yes\x1b[0m\n"+rows(w,"Yes, and don't ask again for npm test commands in this project","No")+"\n \x1b[2mtab to amend · esc to cancel\x1b[0m\n")
+        os.read(0,64); status("working"); time.sleep(2)
         rec("user",[{"type":"tool_result","tool_use_id":t,"content":"ok"}],toolUseResult={"stdout":"12 passed","stderr":""})
         rec("assistant",[{"type":"text","text":"Done. All 12 tests pass."}])
-    out("  Done.\n"); foot(); report(); status("done",msg=base64.b64encode(("made the receipt page" if "page" in msg else "ran the tests; all 12 pass").encode()).decode())
+    done="summed up the news" if msg.startswith("<") else "started the chats" if lanes.p else "made the receipt page" if "page" in msg else "wrote it up" if "Write the" in msg else "checked the prices" if "prices" in msg else "ran the tests; all 12 pass"
+    out("  Done.\n"); foot(); report(); status("done",msg=base64.b64encode(done.encode()).decode())

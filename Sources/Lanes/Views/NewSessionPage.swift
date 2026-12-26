@@ -40,9 +40,11 @@ struct NewSessionForm: View {
     private let startsPreset: Bool
     @State private var name = ""
     @State private var earlier = false
+    /// Whose earlier conversation: another agent's. nil: the Claude account's.
+    @State private var earlierWith: Maker?
     /// nil until the person says: as Settings has it for the account.
     @State private var remoteControl: Bool?
-    /// Claude Code (the default) or a terminal.
+    /// An agent (the default) or a terminal.
     @State private var kind: SessionRecord.Kind = .claude
     /// The full form: account, folder, name, Remote Control, earlier conversation.
     @State private var showMore = false
@@ -50,8 +52,7 @@ struct NewSessionForm: View {
     @State private var saved: SavedConversations?
     /// The page's height, to put a short form in its middle.
     private let pageHeight: CGFloat
-    /// What the start page's box holds: its words, and how the session should work.
-    @AppStorage("startDraft") private var draft = ""
+    /// What the start page's box holds: its words, who gets them, and how they work.
     @State private var start = StartDraft.shared
     /// The branch the folder is on now.
     @State private var branch: String?
@@ -84,7 +85,7 @@ struct NewSessionForm: View {
             // before there's an account to start either for.
             Group {
                 if !earlier, !model.accounts.isEmpty {
-                    WordSwitch(choice: $kind, options: [(.claude, "Claude", "Start Claude Code in a folder"),
+                    WordSwitch(choice: $kind, options: [(.claude, model.makersShown.isEmpty ? "Claude" : "Agent", model.makersShown.isEmpty ? "Start Claude Code in a folder" : "Start an agent in a folder"),
                                                          (.terminal, "Terminal", "Open a terminal in a folder, where claude uses the account")])
                 }
             }
@@ -107,7 +108,7 @@ struct NewSessionForm: View {
                         StartBox {
                             // The form goes on from what the box says.
                             if let picked = start.folder { folder = picked; folderPickedByHand = true }
-                            if let picked = start.accountId { accountId = picked }
+                            if let picked = start.agents(in: start.folder, model).first(where: { $0.maker == .claude })?.account { accountId = picked }
                             showOptions(true)
                         }
                     }
@@ -141,6 +142,7 @@ struct NewSessionForm: View {
             // Follow the account to its most recent folder, unless one was picked by hand.
             if folder == nil || !folderPickedByHand { folder = recentFolders.first }
         }
+        .onChange(of: earlierWith.flatMap { model.crew.earlier[$0]?.readAt }) { _, _ in if earlier, let earlierWith { lookFor(earlierWith) } }
         .task(id: folder) { branch = await Task.detached { [folder] in folder.flatMap(Worktree.branch) }.value }
         .task(id: "\(accountId?.uuidString ?? "")|\(folder?.path ?? "")|\(earlier)") { countSaved() }
     }
@@ -188,8 +190,11 @@ struct NewSessionForm: View {
     /// Instead of the quick way: account, folder, name, Remote Control, or an earlier conversation.
     private var options: some View {
         let account = accountId.flatMap { model.account($0) }
-        let signedIn = account.map { model.status($0.id).auth?.loggedIn == true } ?? false
-        let terminal = kind == .terminal
+        let terminal = kind == .terminal, agents = agents
+        // Another maker's agent has its own sign-in, and no account here.
+        let usesAccount = terminal || (earlier ? earlierWith == nil : agents.contains { $0.maker == .claude }), others = terminal || !earlier ? [] : readyAgents
+        let signedIn = !usesAccount || account.map { model.status($0.id).auth?.loggedIn == true } ?? false
+        let canCopy = folder.map(Worktree.isPossible) ?? false, several = start.isSeveral && !terminal && !earlier
         return VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(terminal ? "New terminal" : earlier ? "Earlier conversation" : "New session").font(Theme.pageTitle).foregroundStyle(Theme.ink)
@@ -198,14 +203,27 @@ struct NewSessionForm: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !terminal {
-                WordSwitch(choice: $earlier, options: [(false, "New conversation", "Start from nothing"), (true, "Earlier conversation", "Carry on one saved in the folder")])
+                WordSwitch(choice: Binding(get: { earlier }, set: showEarlier), options: [(false, "New conversation", "Start from nothing"), (true, "Earlier conversation", "Carry on one saved in the folder")])
                     .padding(.leading, -2)
             }
-            step("Account") {
-                ForEach(model.accounts) { candidate in
-                    ChoiceRow(selected: candidate.id == accountId) { accountId = candidate.id } label: { AccountLine(account: candidate) }
+            if !terminal, !earlier {
+                step("Who does it", grouped: false) {
+                    HStack(spacing: 0) { StartAgents(start: start, picks: agents, folder: folder, canCopy: canCopy) }.padding(.leading, several ? 0 : -7)
                 }
             }
+            if usesAccount || !others.isEmpty { step(!others.isEmpty ? "Whose" : agents.contains { $0.maker != .claude } && !terminal && !earlier ? "Claude's account" : "Account") {
+                ForEach(model.accounts) { candidate in
+                    ChoiceRow(selected: usesAccount && candidate.id == accountId) { (accountId, earlierWith) = (candidate.id, nil) } label: { AccountLine(account: candidate) }
+                }
+                ForEach(others) { maker in
+                    ChoiceRow(selected: maker == earlierWith) { lookFor(maker) } label: {
+                        MakerMark(maker: maker, size: 13).frame(width: 16)
+                        Text(maker.name).foregroundStyle(Theme.ink)
+                        Spacer(minLength: 8)
+                        Text(AgentState(model.crew.status(maker)).words(model.crew.status(maker))).font(.system(size: 12)).foregroundStyle(Theme.inkSecondary)
+                    }
+                }
+            } }
             step("Folder") {
                 ForEach(folderChoices, id: \.self) { url in
                     ChoiceRow(selected: url == folder) {
@@ -218,10 +236,11 @@ struct NewSessionForm: View {
                     Text("Another folder…").foregroundStyle(Theme.inkSecondary)
                 }
             }
+            if let earlierWith, earlier { step("Conversation") { EarlierPicks(maker: earlierWith, folder: folder) } }
             if !earlier {
                 step("Name", grouped: false) {
                     TextField("", text: $name)
-                        .prompt(terminal ? "Optional. Lanes names it after the folder." : "Optional. Claude Code names it for you.", shown: name.isEmpty)
+                        .prompt(terminal ? "Optional. Lanes names it after the folder." : "Optional. It gets a name by itself.", shown: name.isEmpty)
                         .textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.ink)
                         .padding(.horizontal, 12).frame(height: 34)
                         .background(Theme.bubble, in: RoundedRectangle(cornerRadius: Theme.smallRadius, style: .continuous))
@@ -230,12 +249,10 @@ struct NewSessionForm: View {
                 }
             }
             if !terminal, !earlier {
-                step("How it works", grouped: false) {
-                    let usual = account.map(model.usualChoices) ?? UsualChoices()
+                step(several ? "How they work" : "How it works", grouped: false) {
                     HStack(spacing: 0) {
-                        if let folder, Worktree.isPossible(in: folder) { StartCopyMenu(copy: $start.copy, branch: branch) }
-                        StartModeMenu(mode: $start.choices.mode, usual: usual.mode)
-                        StartModelMenus(choices: $start.choices, usual: usual)
+                        if several { SeveralPlaceMenu(start: start, canCopy: canCopy, branch: branch) } else if canCopy { StartCopyMenu(copy: $start.copy, branch: branch) }
+                        if !several, let pick = agents.first { StartAgentMode(pick: pick) { start.pick($0, at: 0, from: agents) } }
                     }
                     .padding(.leading, -7)
                 }
@@ -247,7 +264,7 @@ struct NewSessionForm: View {
                     }
                 }
             }
-            if !terminal {
+            if !terminal, usesAccount {
                 Toggle(isOn: Binding(get: { remoteControl ?? accountId.map(model.startsRemote) ?? true }, set: { remoteControl = $0 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Remote Control").font(.system(size: 13)).foregroundStyle(Theme.ink)
@@ -259,7 +276,11 @@ struct NewSessionForm: View {
                 .toggleStyle(QuietToggleStyle()).accessibilityLabel("Remote Control")
             }
             VStack(alignment: .leading, spacing: 8) {
-                if earlier {
+                if let preparing = model.together.preparing { GettingReady(preparing: preparing) }
+                if several, !canCopy, !start.onlyAnswers, let folder {
+                    Notice(kind: .warning, text: "\(folder.folderName) isn't a git project, so they'd all work in the same folder and can overwrite each other's changes. You can let them only answer instead.")
+                }
+                if earlier, earlierWith == nil {
                     Notice(kind: .info, text: "Don't pick a conversation that's still open somewhere else, such as in the Claude app.")
                     if let account, folder != nil, let saved { savedNotice(saved, account: account) }
                 }
@@ -269,17 +290,17 @@ struct NewSessionForm: View {
                     if let account, model.status(account.id).auth?.loggedIn == false {
                         Notice(kind: .info, text: "This account isn't signed in. The terminal still opens; to use Claude Code in it, sign in on the account's page.")
                     }
-                } else if account != nil, !signedIn {
+                } else if usesAccount, account != nil, !signedIn {
                     Notice(kind: .warning, text: "This account isn't signed in. Sign in on its page first.")
                 }
             }
             HStack {
                 Button("Fewer options") { showOptions(false) }.buttonStyle(ComposerButtonStyle()).padding(.leading, -7).help("Back to the start page")
                 Spacer()
-                Button(earlier ? "Show conversations" : terminal ? "Open terminal" : "Start session", action: begin)
+                if !earlier || earlierWith == nil { Button(earlier ? "Show conversations" : terminal ? "Open terminal" : "Start session", action: begin)
                     .buttonStyle(PrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(account == nil || folder == nil || (!signedIn && !terminal))
+                    .disabled(usesAccount && account == nil || folder == nil || (!signedIn && !terminal) || several && (agents.count < 2 || message.isEmpty) || model.together.preparing != nil) }
             }
         }
     }
@@ -291,6 +312,8 @@ struct NewSessionForm: View {
     private enum Blocker { case noAccount, signedOut(Account) }
 
     private var startBlocker: Blocker? {
+        // Any agent that's ready can start, with or without a Claude account.
+        if kind == .claude, model.makersShown.contains(where: { model.crew.status($0).isReady }) { return nil }
         guard let first = model.accounts.first else { return .noAccount }
         if kind == .terminal { return nil }
         let statuses = model.accounts.map { model.status($0.id) }
@@ -302,8 +325,9 @@ struct NewSessionForm: View {
 
     /// Under the form's title, in Markdown.
     private var subtitle: String {
+        if earlier, let earlierWith { return "Pick the folder you worked in, then the conversation, wherever you had it: in Terminal, \(earlierWith == .codex ? "in Codex's own app or " : "or ")in an editor. You can read it first. Writing to it carries it on." }
         if earlier { return "Pick the account and the folder you worked in. Claude Code lists the conversations there, and the one you pick continues here." }
-        return kind == .terminal ? "Pick the account and the folder. In the terminal, `claude` uses that account." : "Pick the account and the folder to work in."
+        return kind == .terminal ? "Pick the account and the folder. In the terminal, `claude` uses that account." : "Pick who does it, and the folder to work in."
     }
 
     @ViewBuilder private func blockerView(_ blocker: Blocker) -> some View {
@@ -385,15 +409,19 @@ struct NewSessionForm: View {
 
     /// The recent ones, and the one picked by hand if it isn't among them.
     private var folderChoices: [URL] {
-        let recent = recentFolders
+        // Where the agent whose conversation it is has worked comes first.
+        var seen = Set<String>()
+        let theirs = earlier ? earlierWith.map { model.earlier(of: $0).map(\.folder).filter { seen.insert($0).inserted }.prefix(5).map { URL(fileURLWithPath: $0, isDirectory: true) } } ?? [] : []
+        let recent = theirs.isEmpty ? recentFolders : theirs
         return recent + [folder].compactMap { $0 }.filter { !recent.contains($0) }
     }
 
     /// The selected account's recent folders first, then other recent ones.
     private var recentFolders: [URL] {
-        let sorted = model.records.sorted { $0.lastStartedAt > $1.lastStartedAt }
-        let mine = sorted.filter { $0.accountId == accountId }.map(\.folder)
-        let others = sorted.filter { $0.accountId != accountId }.map(\.folder)
+        // A folder Lanes keeps for a project isn't one to start anything else in.
+        let sorted = model.records.filter { !model.isProjectsOwn($0.folder) }.sorted { $0.lastStartedAt > $1.lastStartedAt }
+        let mine = sorted.filter { $0.accountId == accountId }.map { model.projectFolder($0.folder) }
+        let others = sorted.filter { $0.accountId != accountId }.map { model.projectFolder($0.folder) }
         var seen = Set<String>()
         return (mine + others).filter { seen.insert($0).inserted }.prefix(5)
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -422,12 +450,35 @@ struct NewSessionForm: View {
         let preset = model.newSessionPreset
         kind = preset.kind
         earlier = preset.earlier
-        showMore = preset.earlier || preset.accountId != nil
+        // Another maker's agent, asked for from its own place in the sidebar: the box, set to it. Once the
+        // box is there: it starts afresh as it appears.
+        let agent = preset.accountId.flatMap(Maker.init(lane:))
+        if let agent, !preset.earlier { DispatchQueue.main.async { start.begin(with: agent) } }
+        showMore = preset.earlier || (preset.accountId != nil && agent == nil)
         let lastUsed = model.records.max { $0.lastStartedAt < $1.lastStartedAt }?.accountId
         let signedIn = model.accounts.first { model.status($0.id).auth?.loggedIn == true }?.id
         accountId = [preset.accountId, lastUsed, signedIn, model.accounts.first?.id]
             .compactMap { $0 }.first { model.account($0) != nil }
         folder = recentFolders.first
+        earlierWith = nil
+        if preset.earlier, let agent { lookFor(agent) }
+    }
+
+    private var readyAgents: [Maker] { model.makersShown.filter { model.crew.status($0).isReady } }
+
+    /// The switch between a new conversation and an earlier one: an earlier one is most likely with whoever is picked now.
+    private func showEarlier(_ on: Bool) {
+        let first = agents.first?.maker ?? .claude, ready = readyAgents
+        earlier = on
+        guard on else { return }
+        if ready.contains(first) { lookFor(first) } else if model.accounts.isEmpty, let any = ready.first { lookFor(any) }
+    }
+
+    /// Its folders are known once it has said what it has; the latest is the likeliest.
+    private func lookFor(_ maker: Maker) {
+        earlierWith = maker
+        model.readEarlier(maker)
+        if !folderPickedByHand, let latest = model.earlier(of: maker).first { folder = URL(fileURLWithPath: latest.folder, isDirectory: true) }
     }
 
     private func countSaved() {
@@ -453,22 +504,29 @@ struct NewSessionForm: View {
     }
 
     /// What the start page's box holds, as it will be sent.
-    private var message: String { MessageFiles.join(draft.trimmingCharacters(in: .whitespacesAndNewlines), files: start.files.map(\.path)) }
+    private var message: String { MessageFiles.join(start.text.trimmingCharacters(in: .whitespacesAndNewlines), files: start.files.map(\.path)) }
+
+    /// Who does it. Claude, when it's one of them, for the account chosen here.
+    private var agents: [AgentPick] {
+        start.agents(in: folder, model).map { pick in
+            guard pick.maker == .claude else { return pick }
+            var pick = pick
+            pick.account = accountId
+            return pick
+        }
+    }
 
     private func begin() {
-        guard let accountId, let folder else { return }
-        let typed = name.trimmingCharacters(in: .whitespaces)
+        guard let folder else { return }
+        let typed = name.trimmingCharacters(in: .whitespaces), called = typed.isEmpty ? nil : typed
         if kind == .terminal {
-            model.startTerminal(accountId: accountId, folder: folder, name: typed.isEmpty ? nil : typed)
+            guard let accountId else { return }
+            model.startTerminal(accountId: accountId, folder: folder, name: called)
+        } else if earlier {
+            guard let accountId else { return }
+            model.startSession(accountId: accountId, folder: folder, remoteControl: remoteControl, earlier: true)
         } else {
-            let started = model.startSession(accountId: accountId, folder: folder, name: typed.isEmpty || earlier ? nil : typed, remoteControl: remoteControl, earlier: earlier,
-                                             message: earlier ? nil : message, ownCopy: !earlier && start.copy != nil && Worktree.isPossible(in: folder), copyFrom: start.copy,
-                                             choices: earlier ? StartChoices() : start.choices)
-            if started != nil, !earlier {
-                draft = ""
-                start.files = []
-                start.reset()
-            }
+            model.start(start.order(in: folder, agents, canCopy: Worktree.isPossible(in: folder), name: called, remoteControl: remoteControl)) { [start] went in if went { start.sent() } }
         }
         name = ""
     }

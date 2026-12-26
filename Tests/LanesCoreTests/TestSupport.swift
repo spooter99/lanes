@@ -5,8 +5,8 @@ import Foundation
 final class TempDir {
     let url: URL
 
-    init(_ name: String = "lanes-test") {
-        let created = FileManager.default.temporaryDirectory
+    init(_ name: String = "lanes-test", in place: URL = FileManager.default.temporaryDirectory) {
+        let created = place
             .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
         try! FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
         // The real path, /private included, the way Claude Code sees it.
@@ -91,4 +91,9 @@ enum Fixtures {
      "rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1738425600},
                     "seven_day":{"used_percentage":100,"resets_at":1738900000}}}
     """
+}
+
+extension Process {
+    /// Not `waitUntilExit`: for a program that ends quickly it can wait for ever, and all the other tests with it.
+    func waitForEnd() { while isRunning { usleep(2_000) } }
 }

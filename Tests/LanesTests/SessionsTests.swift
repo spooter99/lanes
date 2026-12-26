@@ -45,6 +45,18 @@ private final class SavedHome {
 @Suite("Finding, ordering and following conversations")
 @MainActor
 struct SessionsTests {
+    /// Someone who works in worktrees of their own finds them where they always were.
+    @Test func aWorktreeOfThePersonsIsAFolderLikeAnyOther() throws {
+        let home = try SavedHome(), model = try home.model([("Fix it", home.work)]), id = try #require(model.records.first?.id)
+        let mine = home.shop.appendingPathComponent(".claude/worktrees/mine", isDirectory: true)
+        try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+        model.updateRecord(id) { $0.folder = mine.path }
+        #expect(model.lastFolder(of: home.work.id)?.path == mine.path && model.lastAccount(for: mine) == home.work.id && model.startFolders(limit: 5).map(\.path) == [mine.path])
+        // An agent's own copy is its project's.
+        model.together.add(TogetherRun(task: "Fix it", folder: home.shop.path, place: .copies, seats: [.init(id: id, pick: AgentPick(), root: mine.path)]))
+        #expect(model.lastFolder(of: home.work.id)?.path == home.shop.path && model.startFolders(limit: 5).map(\.path) == [home.shop.path])
+    }
+
     @Test func pinsAndUnreadMarksAreKeptUntilTheyreOpened() throws {
         let home = try SavedHome()
         let model = try home.model([("one", home.work), ("two", home.work), ("three", home.home)])
@@ -124,6 +136,8 @@ struct SessionsTests {
 
         // Remote Control is for a session's start, so changing it starts it again, with the same conversation.
         try await wait("ready") { model.isQuiet(id) && model.terminals[id]?.wasReady == true && model.chat(id).outbox.isEmpty }
+        // Claude Code has nothing to go on with before it has saved something.
+        try await wait("saved") { model.record(id).map(model.hasSaved) == true }
         model.setRemoteControl(id, true)
         model.restart(id)
         try await wait("started again") { args().first == "--resume" }
@@ -146,11 +160,11 @@ struct SessionsTests {
         let model = try home.model([("Fix it", home.work)])
         let source = home.url.appendingPathComponent("a.jsonl"), place = home.url.appendingPathComponent("Fix it.md")
         try Data(#"{"type":"user","uuid":"1","message":{"role":"user","content":"Fix it"}}"# .appending("\n").utf8).write(to: source)
-        await model.writeMarkdown(title: "Fix it", folder: home.shop.path, to: place) { source }
+        await model.writeMarkdown(title: "Fix it", folder: home.shop.path, to: place) { ChatTranscript().updated(from: source).items }
         let text = try String(contentsOf: place, encoding: .utf8)
         #expect(text.hasPrefix("# Fix it\n") && text.hasSuffix("## You\n\nFix it\n") && text.contains("`~/projects/shop`"))
         #expect(model.banner == nil)
-        await model.writeMarkdown(title: "Fix it", folder: home.shop.path, to: home.url.appendingPathComponent("no/such/place.md")) { source }
+        await model.writeMarkdown(title: "Fix it", folder: home.shop.path, to: home.url.appendingPathComponent("no/such/place.md")) { ChatTranscript().updated(from: source).items }
         #expect(model.banner?.hasPrefix("Lanes couldn't save") == true)
     }
 

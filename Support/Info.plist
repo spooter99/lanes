@@ -33,17 +33,17 @@
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Lanes runs the official Claude Code CLI. Claude is a trademark of Anthropic; Lanes is not made by Anthropic.</string>
+	<string>Lanes runs the makers' own programs, unchanged. Claude, Codex, Grok and Gemini are trademarks of Anthropic, OpenAI, xAI and Google, who didn't make Lanes and don't endorse it.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>Claude Code sessions you start in Lanes work in the folders you choose, which may be in Documents.</string>
+	<string>The agents you start in Lanes work in the folders you choose, which may be in Documents.</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>Claude Code sessions you start in Lanes work in the folders you choose, which may be on the Desktop.</string>
+	<string>The agents you start in Lanes work in the folders you choose, which may be on the Desktop.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>Claude Code sessions you start in Lanes work in the folders you choose, which may be in Downloads.</string>
+	<string>The agents you start in Lanes work in the folders you choose, which may be in Downloads.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
-	<string>Claude Code sessions you start in Lanes work in the folders you choose, which may be on a network drive.</string>
+	<string>The agents you start in Lanes work in the folders you choose, which may be on a network drive.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>Claude Code sessions you start in Lanes work in the folders you choose, which may be on an external drive.</string>
+	<string>The agents you start in Lanes work in the folders you choose, which may be on an external drive.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>A program you run in Lanes, such as Claude Code, wants to use the microphone, for example for voice dictation.</string>
 	<key>NSCameraUsageDescription</key>
@@ -70,6 +70,6 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Claude Code and its tools sometimes reach servers on your local network, such as a development server.</string>
+	<string>An agent and its tools sometimes reach servers on your local network, such as a development server.</string>
 </dict>
 </plist>

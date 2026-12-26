@@ -8,6 +8,13 @@ import LanesCore
 /// Lanes' own log. Never logs secrets, terminal content, emails or tokens.
 let log = Logger(subsystem: "com.jtttsolutions.lanes", category: "app")
 
+extension NSApplication {
+    /// Whether anyone can see one of Lanes' windows: nothing is looked at again and again while nobody can.
+    var isSeen: Bool { Self.seenAnyway || occlusionState.contains(.visible) }
+    /// A demo's windows are off screen, and count as seen (DebugSupport).
+    static var seenAnyway = false
+}
+
 /// The helper scripts inside Lanes.app (Contents/Resources/bin).
 enum Helpers {
     static func path(_ name: String) -> String? {
@@ -22,6 +29,11 @@ enum Helpers {
     /// The helper that keeps sessions running, beside Lanes' own program.
     static var keeper: String? {
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/lanes-keeper")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url.path : nil
+    }
+    /// The program that hands Lanes' own tools to a project's agent, beside Lanes' own program too.
+    static var tools: String? {
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/lanes-tools")
         return FileManager.default.isExecutableFile(atPath: url.path) ? url.path : nil
     }
     static var statusLine: String? { path("lanes-statusline") }
@@ -103,11 +115,8 @@ enum Browsers {
         case "http", "https":
             open(url, with: choice)
         case "file":
-            let path = url.path
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return }
-            let isApp = path.hasSuffix(".app") || (!isDir.boolValue && FileManager.default.isExecutableFile(atPath: path))
-            if isApp {
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            if OpenIn.starts(url) {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } else {
                 NSWorkspace.shared.open(url)
@@ -249,7 +258,7 @@ final class PowerManager {
     func update(sessionsRunning: Bool, keepAwake: Bool, anyWorking: Bool) {
         if sessionsRunning, activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
-                                                             reason: "Claude Code sessions are running")
+                                                             reason: "Conversations are running")
         } else if !sessionsRunning, let a = activity {
             ProcessInfo.processInfo.endActivity(a)
             activity = nil
@@ -258,7 +267,7 @@ final class PowerManager {
         if wantAwake, sleepAssertion == 0 {
             IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                                         IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                        "Lanes: a Claude Code session is working" as CFString, &sleepAssertion)
+                                        "Lanes: a conversation is at work" as CFString, &sleepAssertion)
         } else if !wantAwake, sleepAssertion != 0 {
             IOPMAssertionRelease(sleepAssertion)
             sleepAssertion = 0

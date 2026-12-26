@@ -43,14 +43,16 @@ public final class ConversationSearch: @unchecked Sendable {
     }
 
     /// Brings the index up to date with these conversations, newest first. Returns how many were
-    /// read. `shouldStop` is asked between conversations.
+    /// read. `shouldStop` is asked between conversations; `reading` gives what was said in a file,
+    /// Claude Code's own unless it's another kind (`ChatLog`).
     @discardableResult
-    public func update(_ conversations: [(entry: ConversationHistory.Entry, file: URL)], shouldStop: () -> Bool = { false }) -> Int {
+    public func update(_ conversations: [(entry: ConversationHistory.Entry, file: URL)], shouldStop: () -> Bool = { false },
+                       reading: (URL) -> [ChatItem] = { ChatTranscript().updated(from: $0).items }) -> Int {
         var read = 0
         for (entry, file) in conversations.sorted(by: { $0.entry.lastUsed > $1.entry.lastUsed }) {
             if shouldStop() { break }
             if isCurrent(entry) { continue }
-            let items = autoreleasepool { ChatTranscript().updated(from: file).items }
+            let items = autoreleasepool { reading(file) }
             store(entry, items)
             read += 1
         }
@@ -68,7 +70,8 @@ public final class ConversationSearch: @unchecked Sendable {
         query("DELETE FROM words WHERE conversation=?", [entry.id]) { _ in }
         for item in items {
             switch item.body {
-            case .user(let text, _) where !text.isEmpty: query("INSERT INTO words VALUES(?,1,?)", [entry.id, String(text.prefix(20_000))]) { _ in }
+            // One that handed the conversation over has the whole of it in front: only what the person said counts.
+            case .user(let text, _) where !text.isEmpty: query("INSERT INTO words VALUES(?,1,?)", [entry.id, String(LeadWords.words(in: Handover.words(in: text)).prefix(20_000))]) { _ in }
             case .text(let text): query("INSERT INTO words VALUES(?,0,?)", [entry.id, String(text.prefix(20_000))]) { _ in }
             default: break
             }

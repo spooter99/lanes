@@ -17,6 +17,7 @@ public enum StatusWords {
         case "WebFetch": "Open"
         case "WebSearch": "Search the web for"
         case "ExitPlanMode": "Start on its plan"
+        case _ where tool.hasPrefix(LeadTools.prefix): LeadTools.asks(String(tool.dropFirst(LeadTools.prefix.count)))
         default: tool.hasPrefix("mcp__") ? "Use " + ToolWords.call(tool, [:]).title : "Use \(tool)"
         }
         return what.isEmpty ? (verb == "Run" ? "Run a command" : verb) : "\(verb) \(what)"

@@ -39,7 +39,7 @@ struct SitePane: View {
                     .opacity(page.failed ? 0 : 1)
                 if page.failed {
                     PaneMessage(title: "\(LocalSite.name(url)) isn't answering", detail: "It may still be starting, or it has stopped. Lanes keeps trying.") {
-                        Button("Try Now") { page.reload(url) }
+                        Button("Try now") { page.reload(url) }
                     }
                 }
             }

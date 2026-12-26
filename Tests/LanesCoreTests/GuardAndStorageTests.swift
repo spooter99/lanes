@@ -190,6 +190,19 @@ struct ProcessRunnerTests {
         #expect(Date().timeIntervalSince(start) < 6)
     }
 
+    /// A Mac that's busy, as it is with several agents at work, can take seconds to get round to reading what a command said.
+    @Test func allOfItIsThereOnABusyMac() async throws {
+        let output = try await ProcessRunner.run("/bin/sh", ["-c", "head -c 30000 /dev/zero; sleep 0.2; head -c 30000 /dev/zero"], environment: ["PATH": "/usr/bin:/bin"], timeout: 20,
+                                                 doneWhen: { _ in Thread.sleep(forTimeInterval: 1.6); return false }).get()
+        #expect(output.stdout.count == 60_000)
+    }
+
+    /// What something it left behind goes on saying isn't its own: what it said itself is there.
+    @Test func whatItSaidItselfIsThereWhenItLeavesSomethingBehind() async throws {
+        let output = try await ProcessRunner.run("/bin/sh", ["-c", "/bin/sleep 6 & head -c 50000 /dev/zero"], environment: ["PATH": "/usr/bin:/bin"], timeout: 20).get()
+        #expect(output.stdout.count == 50_000)
+    }
+
     @Test func aProgramThatCantStartFails() async {
         let result = await ProcessRunner.run("/nonexistent/lanes-test-program", [], environment: [:], timeout: 5)
         if case .success = result { Issue.record("a missing program must fail to start") }

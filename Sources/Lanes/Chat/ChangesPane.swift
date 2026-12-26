@@ -47,7 +47,7 @@ struct ChangesPane: View {
                     }
                 }
                 if changes.isEmpty {
-                    PaneMessage(title: "No changes yet", detail: "Files Claude edits in this conversation show here.") {}
+                    PaneMessage(title: "No changes yet", detail: "Files edited in this conversation show here.") {}
                 } else {
                     ScrollView {
                         // The file's name stays at the top while its lines pass (not over glass, where they'd show through it).

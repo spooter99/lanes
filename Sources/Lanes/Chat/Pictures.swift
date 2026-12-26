@@ -15,7 +15,7 @@ enum Pictures {
     private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 200; return c }()
 
     /// Large enough to fill `width` by `height` points. A page or document is drawn by macOS itself
-    /// (Quick Look), which runs none of its scripts here.
+    /// (Quick Look, in a program of its own), which runs none of its scripts and loads nothing from the internet.
     static func small(_ source: Source, width: CGFloat, height: CGFloat) async -> NSImage? {
         var key = "\(Int(width))|\(source.key)"
         if case .file(let path) = source {
@@ -24,13 +24,13 @@ enum Pictures {
             key += "|\(changed.timeIntervalSince1970)"
         }
         if let kept = cache.object(forKey: key as NSString) { return kept }
-        let made: CGImage?
+        var made: CGImage?
         switch source {
         case .data(let data, _):
             made = await Task.detached { CGImageSourceCreateWithData(data as CFData, nil).flatMap { reduced($0, max(width, height) * 4) } }.value
-        case .file(let path) where ArtifactLink.isPicture(path):
-            made = await Task.detached { CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).flatMap { reduced($0, max(width, height) * 4) } }.value
         case .file(let path):
+            if ArtifactLink.isPicture(path) { made = await Task.detached { CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil).flatMap { reduced($0, max(width, height) * 4) } }.value }
+            if made != nil { break }
             let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: CGSize(width: width * 2, height: width * 2), scale: 2, representationTypes: .thumbnail)
             made = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage
         }
@@ -41,7 +41,7 @@ enum Pictures {
     }
 
     private nonisolated static func reduced(_ source: CGImageSource, _ most: CGFloat) -> CGImage? {
-        CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+        PictureRoom.isHuge(source) ? nil : CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                                        kCGImageSourceThumbnailMaxPixelSize: most] as CFDictionary)
     }
 }

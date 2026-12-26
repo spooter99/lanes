@@ -23,10 +23,11 @@ public enum ConversationExport {
             out.append("## " + who)
         }
         for item in items {
+            let who = (item.maker ?? .claude).name
             switch item.body {
             case .user(let text, let images):
-                says("You")
                 let message = AttachedFiles(text)
+                says(message.isLeads ? "The project's agent" : "You")
                 if !message.words.isEmpty { out.append(message.words) }
                 var with = message.files.map { "`\($0)`" }
                 if !images.isEmpty { with.append(images.count == 1 ? "a picture" : "\(images.count) pictures") }
@@ -36,25 +37,27 @@ public enum ConversationExport {
                 out.append("`\(name)`")
                 if !output.isEmpty { out.append(fenced(output)) }
             case .text(let text):
-                says("Claude")
+                says(who)
                 out.append(text)
             case .thinking: continue
             case .tool(let call):
-                if speaker != "Claude" { says("Claude") }
+                if speaker != who { says(who) }
                 switch call.kind {
                 case .question:
                     closeSteps()
-                    out += call.questions.map { "**Claude asked:** \($0.text)" + ($0.answer.map { "  \n**You answered:** \($0)" } ?? "") }
+                    out += call.questions.map { "**\(who) asked:** \($0.text)" + ($0.answer.map { "  \n**You answered:** \($0)" } ?? "") }
                 case .plan:
                     closeSteps()
-                    if !call.detail.isEmpty { out.append("**Claude's plan**\n\n" + call.detail) }
+                    if !call.detail.isEmpty { out.append("**\(who)'s plan**\n\n" + call.detail) }
                 default: steps.append(step(call, in: folder))
                 }
             case .note(let note):
                 closeSteps()
                 switch note {
-                case .interrupted: out.append("*You stopped Claude here.*")
-                case .summarised: out.append("*Claude summed up what came before here, to make room.*")
+                case .interrupted: out.append("*You stopped \(who) here.*")
+                case .summarised: out.append("*\(who) summed up what came before here, to make room.*")
+                case .handover(_, let to): out.append("*\(to.name) carried on from here.*")
+                case .report(let report): out.append("*\(oneLine(report.summary))*")
                 case .error(let text): out.append("*Something went wrong: \(oneLine(text))*")
                 }
             }

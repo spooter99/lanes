@@ -16,6 +16,8 @@ struct WritingBox<Buttons: View>: View {
     /// The account's own folder, for the commands and skills the person added.
     var configFolder: URL?
     var commands = CommandHint.all
+    /// Other agents "@" can name here.
+    var agents: [Maker] = []
     /// Lines it's tall before anything's typed.
     var minLines = 1
     var maxLines = 10
@@ -58,7 +60,7 @@ struct WritingBox<Buttons: View>: View {
             HStack(alignment: .bottom, spacing: 8) {
                 MessageField(text: $text, height: $height, placeholder: placeholder, maxLines: maxLines, focusRequests: focusRequests,
                              onMake: { field.view = $0; onMake($0) }, onKey: key,
-                             onToken: { suggestions.update($0, commands: commands + own, folder: folder, home: model.paths.home) },
+                             onToken: { suggestions.update($0, commands: commands + own, agents: agents, folder: folder, home: model.paths.home) },
                              onSend: { suggestions.close(); onSend() }, onEscape: onEscape, onBacktab: onBacktab, onFiles: add, onDropping: { dropping = $0 })
                     .frame(height: max(height, MessageField.lineHeight(textSize) * CGFloat(minLines) + MessageField.inset * 2))
                     .padding(.leading, 8)
@@ -145,6 +147,8 @@ struct WritingBox<Buttons: View>: View {
             // Tab on a folder goes on into it.
             let open = entry.isFolder && filling
             view.insertText(open ? "@" + entry.path : MessageFiles.mention(entry.path) + " ", replacementRange: token.range)
+        case .agent(let maker):
+            view.insertText("@\(maker.name.lowercased()) ", replacementRange: token.range)
         }
         view.window?.makeFirstResponder(view)
     }
@@ -205,6 +209,7 @@ struct SendButtonStyle: ButtonStyle {
                 .frame(width: 28, height: 28)
                 .background(ready ? AnyShapeStyle(Theme.accentFill) : hovering ? AnyShapeStyle(Theme.selected) : AnyShapeStyle(Theme.hover),
                             in: RoundedRectangle(cornerRadius: Theme.smallRadius, style: .continuous))
+                .modifier(ProjectRing(shown: ready))
                 .opacity(configuration.isPressed ? 0.8 : ready && hovering ? 0.92 : 1)
                 .contentShape(Rectangle()).onHover { hovering = $0 }
         }

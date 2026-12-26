@@ -49,6 +49,43 @@ struct SidebarArrangementTests {
         #expect(shown(.init(grouping: .none, sorting: .name, runningOnly: true), [all[1]]) == [])
     }
 
+    @Test func oneThatHelpsBesideAnotherStandsUnderIt() {
+        // Any lane but Work's reads as "Home" here.
+        let codex = UUID(), task = UUID()
+        func other(_ title: String, _ account: UUID, hours: Double, minute: Double, beside: UUID? = nil, together: UUID? = nil, pinned: Bool = false, running: Bool = false) -> ListedConversation {
+            ListedConversation(id: UUID(), accountId: account, folder: "/p/shop", title: title, lastActive: now.addingTimeInterval(-hours * 3600), created: now.addingTimeInterval(minute * 60), pinned: pinned, running: running, beside: beside, together: together)
+        }
+        let old = other("old", work, hours: 60, minute: 0), new = other("new", work, hours: 5, minute: 1)
+        let helper = other("helper", codex, hours: 1, minute: 2, beside: old.id, running: true), its = other("its own helper", home, hours: 2, minute: 3, beside: helper.id)
+        // Under the one it helps, in that one's group, which is as recent as its latest; a helper's helper too.
+        #expect(shown(.init(), [new, its, old, helper], accounts: [work, codex]) == ["Work: old, helper, its own helper, new", "Home: "])
+        #expect(SidebarArrangement().groups([new, its, old, helper], accounts: [work], now: now)[0].under == [helper.id, its.id])
+        #expect(shown(.init(grouping: .none), [new, old, helper]) == ["Today: old, helper, new"])
+        // Alone when the one it helps isn't there, or doesn't show; by itself when it's pinned.
+        #expect(shown(.init(), [new, helper], accounts: [work, codex]) == ["Work: new", "Home: helper"])
+        #expect(shown(.init(runningOnly: true), [old, helper], accounts: [work, codex]) == ["Home: helper"])
+        var pinned = helper
+        pinned.pinned = true
+        #expect(shown(.init(), [old, pinned], accounts: [work]) == ["Pinned: helper", "Work: old"])
+        // Begun together: the first stands for all, wherever they'd be alone.
+        let three = [other("c", home, hours: 1, minute: 3, together: task), other("a", work, hours: 9, minute: 1, together: task), other("b", codex, hours: 3, minute: 2, together: task)]
+        #expect(shown(.init(), three, accounts: [work, home, codex]) == ["Work: a, b, c", "Home: ", "Home: "])
+        // No list makes it go round for ever.
+        var one = old, two = helper
+        one.beside = two.id
+        two.beside = one.id
+        #expect(shown(.init(grouping: .none, sorting: .name), [one, two]) == [": helper, old"])
+    }
+
+    @Test func aShortListKeepsFamiliesWhole() {
+        let ids = (0..<14).map { _ in UUID() }
+        var group = ConversationGroup(kind: .all, title: "", ids: ids)
+        group.under = [ids[1], ids[2], ids[12]]
+        // Three of the rows stand under others, so the first seven are the first nine rows.
+        #expect(group.shortened(to: 7) { _ in false } == Array(ids[..<9]))
+        #expect(group.shortened(to: 7) { $0 == ids[12] } == Array(ids[..<9]) + [ids[11], ids[12]])
+    }
+
     @Test func shellsComeLastOrWithTodays() {
         let all = [one("Checkup", work, "/Users/x", hours: 1e5, shell: true), one("chat", work, hours: 1)]
         #expect(shown(.init(), all, accounts: [work]) == ["Work: chat, Checkup"])

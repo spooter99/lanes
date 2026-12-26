@@ -17,12 +17,13 @@ struct ChatColumn: View {
         let id = chat.id
         let activity = model.activity(of: id)
         let session = model.terminals[id]
-        let live = session?.isRunning == true && model.showsClaude(id)
-        let asks = live && (activity.needsYou || model.isStartingUp(id))
+        let other = model.maker(of: id) != .claude, open = other ? model.crew.sessions[id] : nil
+        let live = other ? model.isRunning(id) : session?.isRunning == true && model.showsClaude(id)
+        let asks = live && !other && (activity.needsYou || model.isStartingUp(id))
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 if chat.isEmpty {
-                    Greeting(chat: chat, loading: !chat.loaded).frame(maxHeight: .infinity)
+                    Greeting(chat: chat, loading: !chat.loaded || model.isOnlyRead(id)).frame(maxHeight: .infinity)
                 } else {
                     messages(live: live, activity: activity).modifier(TakesDrops(chat: chat))
                         .accessibilityElement(children: .contain).accessibilityLabel("Messages")
@@ -30,11 +31,17 @@ struct ChatColumn: View {
                 VStack(spacing: 8) {
                     // While an answer is on Claude Code's own screen, that's the one card.
                     if chat.sideShown, !(chat.terminalShown && chat.screen?.command == "/btw") { SideTalkCard(chat: chat, compact: compact).transition(.opacity) }
-                    if let session, live, asks || chat.terminalShown {
+                    if let open, let asked = open.asked.first {
+                        MakerQuestionCard(chat: chat, maker: open.maker, asked: asked, more: open.asked.count - 1).id(asked.id).transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    } else if let session, live, !other, asks || chat.terminalShown {
                         if !asks, let about = chat.screen?.about { ScreenHint(words: about) }
                         TerminalDrawer(chat: chat, session: session, activity: activity, starting: model.isStartingUp(id), canHide: !asks) { model.closeScreen(id) }
                             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     } else { UnderWayCard(chat: chat, since: live ? model.startedAt(id) : nil, working: live && activity == .working, compact: compact) }
+                    if let project = model.projectLed(by: id) {
+                        if project.paused { ProjectPausedNote(project: project) }
+                        LimitNote(chat: chat)
+                    }
                     Composer(chat: chat, compact: compact)
                 }
                 .frame(maxWidth: Self.width)
@@ -45,19 +52,20 @@ struct ChatColumn: View {
                 .layoutPriority(chat.isEmpty ? 0 : 1)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: asks || chat.terminalShown)
+        .animation(.easeOut(duration: 0.18), value: asks || chat.terminalShown || open?.asked.isEmpty == false)
         .animation(.easeOut(duration: 0.15), value: chat.sideShown)
     }
 
     private func messages(live: Bool, activity: ConversationActivity) -> some View {
         let working = live && activity == .working
-        let recent = chat.shownEntries, writing = chat.live != nil
+        let recent = chat.shownEntries, writing = chat.isWriting
         let detail = model.preferences.chatDetail
-        let rows = ChatRow.rows(recent, working: working || !chat.pending.isEmpty || writing)
+        // While it waits for an answer of yours it isn't done either.
+        let rows = ChatRow.rows(recent, working: working || activity.needsYou || !chat.pending.isEmpty || writing)
         let folder = model.folder(of: chat.id)?.path
         let back = chat.wentBackTo.flatMap { id in rows.firstIndex { $0.id == id } }
         // After the person's own message there's the room for its actions already.
-        let afterMessage = !chat.pending.isEmpty || rows.last?.entry.isMessage == true, afterClaude = rows.last?.entry.isPersons == false
+        let afterMessage = !chat.pending.isEmpty || rows.last?.entry.isMessage == true, afterClaude = rows.last?.entry.opensTurn == false
         return ScrollViewReader { proxy in
             ScrollView {
                 PageStack(count: recent.count) {
@@ -87,7 +95,8 @@ struct ChatColumn: View {
                             .accessibilityHidden(true)
                     }
                     if working {
-                        WorkingRow(since: askedAt, writing: writing, doing: detail == .summary ? ChatEntry.doing(recent) : nil, chat: chat)
+                        WorkingRow(since: askedAt, writing: writing, doing: detail == .summary ? ChatEntry.doing(recent) : nil, chat: chat,
+                                   maker: model.maker(of: chat.id), says: model.crew.handing.contains(chat.id) ? "Handing over" : model.crew.sessions[chat.id]?.doing)
                             .padding(.top, writing || !afterMessage && afterClaude ? 8 : afterMessage ? 2 : 14)
                     }
                     Color.clear.frame(height: 24).id("end")
@@ -152,7 +161,7 @@ struct ChatColumn: View {
     /// When the person last wrote: Claude has been at it since then.
     private var askedAt: Date? {
         if let sent = chat.pending.last { return sent.date }
-        for entry in chat.entries.reversed() where entry.isPersons {
+        for entry in chat.entries.reversed() where entry.opensTurn {
             if case .message(let item) = entry { return item.date }
         }
         return nil

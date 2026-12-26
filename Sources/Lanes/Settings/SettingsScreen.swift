@@ -36,7 +36,7 @@ struct SettingsScreen: View {
     }
 
     private var places: [Place] {
-        (SettingsPart.lanes + SettingsPart.claudeCode + [.accounts]).map(Place.part) + model.accounts.map { .account($0.id) }
+        (SettingsPart.lanes + SettingsPart.claudeCode + SettingsPart.others + [.accounts]).map(Place.part) + model.accounts.map { .account($0.id) }
     }
 
     private var results: [Setting] { Setting.find(query, accounts: model.accounts.map(\.id)) }
@@ -66,6 +66,11 @@ struct SettingsScreen: View {
             }
             .overlay(alignment: .topLeading) { if narrow, listShown { listOver } }
             .onChange(of: narrow) { listShown = false }
+            .onChange(of: model.settingsGoTo, initial: true) { _, setting in
+                guard let setting else { return }
+                model.settingsGoTo = nil
+                open(setting)
+            }
             .onChange(of: model.settingsFinds) {
                 listShown = narrow
                 // The field may only now be coming out.
@@ -186,6 +191,8 @@ struct SettingsScreen: View {
         ForEach(SettingsPart.lanes) { row(for: $0) }
         group("Claude Code")
         ForEach(SettingsPart.claudeCode) { row(for: $0) }
+        group("Other agents")
+        ForEach(SettingsPart.others) { row(for: $0) }
         group("Accounts")
         row(for: .accounts)
         ForEach(model.accounts) { account in
@@ -284,6 +291,7 @@ struct SettingsScreen: View {
             case .plugins: ClaudePluginSettings()
             case .instructions: ClaudeInstructionSettings()
             case .accounts: SharedSettings()
+            case .agents: AgentSettings()
             }
         }
     }

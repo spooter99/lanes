@@ -1,8 +1,8 @@
 import Foundation
 
 /// One thing in a conversation, as the chat view shows it.
-public struct ChatItem: Identifiable, Equatable, Sendable {
-    public enum Body: Equatable, Sendable {
+public struct ChatItem: Identifiable, Codable, Equatable, Sendable {
+    public enum Body: Codable, Equatable, Sendable {
         case user(text: String, images: [Data])
         /// Claude's words, in Markdown.
         case text(String)
@@ -13,26 +13,40 @@ public struct ChatItem: Identifiable, Equatable, Sendable {
         case note(Note)
     }
 
-    public enum Note: Equatable, Sendable {
+    public enum Note: Codable, Equatable, Sendable {
         case interrupted
         /// Earlier messages were summarised to make room.
         case summarised
         case error(String)
+        /// Another agent carries on from here.
+        case handover(from: Maker, to: Maker)
+        /// News of a project's chats, which Lanes told its own conversation.
+        case report(ProjectReport)
     }
 
     public let id: String
     public var date: Date?
     public var body: Body
+    /// Whose work it is; nil for Claude's and the person's own.
+    public var maker: Maker?
 
-    public init(id: String, date: Date? = nil, body: Body) {
+    public init(id: String, date: Date? = nil, body: Body, maker: Maker? = nil) {
         self.id = id
         self.date = date
         self.body = body
+        self.maker = maker
+    }
+}
+
+extension ChatItem.Body {
+    /// A message that went to the agent: the person's, or news that Lanes sent it.
+    public static func said(_ text: String, images: [Data] = []) -> ChatItem.Body {
+        ProjectReport.read(text).map { .note(.report($0)) } ?? .user(text: text, images: images)
     }
 }
 
 /// A file Claude sent the person, on this Mac.
-public struct SentFile: Equatable, Sendable {
+public struct SentFile: Codable, Equatable, Sendable {
     public var path: String
     public var bytes: Int?
 
@@ -40,7 +54,7 @@ public struct SentFile: Equatable, Sendable {
 }
 
 /// What an agent or a workflow took.
-public struct Spent: Equatable, Sendable {
+public struct Spent: Codable, Equatable, Sendable {
     public var seconds: Int?
     public var tokens: Int?
     public var steps: Int?
@@ -49,13 +63,13 @@ public struct Spent: Equatable, Sendable {
 }
 
 /// Something Claude did: a command, a file it read or changed, a search.
-public struct ToolCall: Equatable, Sendable {
-    public enum Kind: String, Equatable, Sendable {
+public struct ToolCall: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Equatable, Sendable {
         case command, read, edit, write, search, web, helper, workflow, sent, question, plan, artifact, todos, other
         /// Claude Code's own housekeeping: looking for a tool, checking what came in.
         case own
     }
-    public enum State: Equatable, Sendable { case running, done, failed }
+    public enum State: String, Codable, Equatable, Sendable { case running, done, failed }
 
     public var kind: Kind
     /// In plain words: "Read cart.ts", "Run the tests".
@@ -99,10 +113,15 @@ public struct ToolCall: Equatable, Sendable {
         self.detail = detail
     }
 
+    /// The person said no to it, or it may only look: nothing went wrong.
+    public var wasRefused: Bool {
+        state == .failed && (["You said no.", "It may only look here."].contains(output) || output.hasPrefix("It wasn't allowed to") || output.hasPrefix("The user doesn't want to proceed with this tool use"))
+    }
+
     /// Nothing a person would miss: its to-dos show elsewhere, and housekeeping says nothing about the work.
     public var isQuiet: Bool { kind == .todos || kind == .own }
 
-    public struct Question: Equatable, Sendable {
+    public struct Question: Codable, Equatable, Sendable {
         public var text: String
         public var options: [String]
         public var answer: String?
@@ -110,9 +129,9 @@ public struct ToolCall: Equatable, Sendable {
 }
 
 /// The lines one edit changed.
-public struct FileChange: Equatable, Sendable {
-    public struct Line: Equatable, Sendable {
-        public enum Kind: Equatable, Sendable { case added, removed, same, gap }
+public struct FileChange: Codable, Equatable, Sendable {
+    public struct Line: Codable, Equatable, Sendable {
+        public enum Kind: String, Codable, Equatable, Sendable { case added, removed, same, gap }
         public var kind: Kind
         public var text: String
         /// Its number in the file after the change (before it, for a removed line).
@@ -139,7 +158,7 @@ public struct FileChange: Equatable, Sendable {
 }
 
 /// Something to open beside the chat: a page, document or picture Claude made.
-public struct ArtifactLink: Equatable, Hashable, Sendable {
+public struct ArtifactLink: Codable, Equatable, Hashable, Sendable {
     public var title: String
     /// The file on this Mac, when there is one.
     public var path: String?
@@ -159,6 +178,14 @@ public struct ArtifactLink: Equatable, Hashable, Sendable {
         ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"].contains((path as NSString).pathExtension.lowercased())
     }
 
+    /// A note an agent keeps for itself (Claude Code's memory, or a Lanes project's): nothing made for the person.
+    public static func isMemory(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        guard parts.count > 3, parts[parts.count - 2] == "memory", parts[parts.count - 4] == "projects" else { return false }
+        // As the two name a project there: a folder called "memory" in someone's ~/projects/app is their work, and its changes show.
+        return parts[parts.count - 3].hasPrefix("-") || UUID(uuidString: String(parts[parts.count - 3])) != nil
+    }
+
     public static func isPreviewable(_ path: String) -> Bool {
         previewable.contains((path as NSString).pathExtension.lowercased())
     }
@@ -176,7 +203,7 @@ public enum StepRun {
     private static func kind(of item: ChatItem) -> String? {
         // One that's still under way, or went wrong, is worth a line of its own.
         guard case .tool(let call) = item.body, call.state == .done else { return nil }
-        return call.kind == .read && call.picture != nil ? "pictures" : call.server.map { "server " + $0 }
+        return call.kind == .read && call.picture != nil ? "pictures" : call.server.flatMap { $0 == LeadTools.server ? nil : "server " + $0 }
     }
 }
 
@@ -229,7 +256,7 @@ public enum ChatEntry: Identifiable, Equatable, Sendable {
             case .thinking:
                 steps.append(item)
             case .tool(let call):
-                if [.question, .plan].contains(call.kind) || (call.kind == .sent && call.state == .done && !call.files.isEmpty) {
+                if [.question, .plan].contains(call.kind) || call.startsChats || (call.kind == .sent && call.state == .done && !call.files.isEmpty) {
                     closeSteps()
                     out.append(.message(item))
                     sent.formUnion(call.files.map(\.path))
@@ -239,13 +266,13 @@ public enum ChatEntry: Identifiable, Equatable, Sendable {
                 guard call.state == .done else { continue }
                 if let link = call.artifact {
                     make(item.id, link)
-                } else if call.kind == .write, let path = call.path, ArtifactLink.isPreviewable(path) {
+                } else if call.kind == .write, let path = call.path, ArtifactLink.isPreviewable(path), !ArtifactLink.isMemory(path) {
                     make(item.id, ArtifactLink(title: (path as NSString).lastPathComponent, path: path))
                 }
-            case .user, .command:
+            case _ where item.opensTurn:
                 closeTurn()
                 out.append(.message(item))
-            case .text, .note:
+            case .user, .command, .text, .note:
                 closeSteps()
                 out.append(.message(item))
             }
@@ -267,7 +294,7 @@ public enum ChatEntry: Identifiable, Equatable, Sendable {
         let read = calls.filter { $0.picture == nil }.isEmpty ? [] : files([.read]).filter { path in !calls.contains { $0.path == path && $0.picture != nil } }
         // Each connection by its own name, in the order they came.
         var servers: [(name: String, times: Int)] = []
-        for name in calls.compactMap(\.server) {
+        for name in calls.compactMap(\.server) where name != LeadTools.server {
             if let index = servers.firstIndex(where: { $0.name == name }) { servers[index].times += 1 } else { servers.append((name, 1)) }
         }
         let names = edited.map { ($0 as NSString).lastPathComponent }
@@ -284,6 +311,8 @@ public enum ChatEntry: Identifiable, Equatable, Sendable {
             count(calls.filter { $0.kind == .todos }.count, "updated the to-do list", "updated the to-do list"),
             count(other, "used a tool", "used # tools"),
         ].compactMap { $0 }
+        let started = calls.filter { $0.server == LeadTools.server && $0.words.hasPrefix(LeadTools.started) }.count
+        if let words = count(started, "started a chat", "started # chats") { parts.append(words) } else if calls.contains(where: { $0.server == LeadTools.server }) { parts.append("looked after the chats") }
         parts += servers.map { $0.times == 1 ? "used \($0.name)" : "used \($0.name) \($0.times) times" }
         let text = parts.joined(separator: ", ")
         return text.prefix(1).uppercased() + text.dropFirst()
@@ -292,11 +321,15 @@ public enum ChatEntry: Identifiable, Equatable, Sendable {
 
 extension Array where Element == ChatItem {
     /// Every file changed in the conversation, last changed first, with its edits joined.
-    public var changedFiles: [FileChange] {
-        var byPath: [String: FileChange] = [:]
-        var order: [String] = []
+    public var changedFiles: [FileChange] { changedFiles(after: []) }
+
+    /// The same, when this is what came after a part of it that changed these.
+    func changedFiles(after before: [FileChange]) -> [FileChange] {
+        guard contains(where: { if case .tool(let call) = $0.body { return call.state == .done && call.change != nil } else { return false } }) else { return before }
+        var byPath = Dictionary(before.map { ($0.path, $0) }) { first, _ in first }
+        var order = before.reversed().map(\.path)
         for item in self {
-            guard case .tool(let call) = item.body, call.state == .done, let change = call.change else { continue }
+            guard case .tool(let call) = item.body, call.state == .done, let change = call.change, !ArtifactLink.isMemory(change.path) else { continue }
             order.removeAll { $0 == change.path }
             order.append(change.path)
             if var sofar = byPath[change.path] {
@@ -308,5 +341,45 @@ extension Array where Element == ChatItem {
             }
         }
         return order.reversed().compactMap { byPath[$0] }
+    }
+}
+
+/// A chat's entries and the files changed in it, kept as it grows. Only what came since the last message that opens a
+/// turn is made again: in a chat of thousands of items everything before it stays as it was.
+public struct ChatEntries: Sendable {
+    public private(set) var all: [ChatEntry] = []
+    public private(set) var changes: [FileChange] = []
+    /// The turns that are over: how many items they are, and what was made of them.
+    private var past: (items: Int, entries: [ChatEntry], changes: [FileChange]) = (0, [], [])
+    /// How many of its entries, from the start, are the same as before the last update.
+    public private(set) var unchanged = 0
+
+    public init() {}
+
+    /// From which item on it wants to be given the chat again, when the first one that changed is this one.
+    public func start(changedFrom first: Int) -> Int { first < past.items ? 0 : past.items }
+
+    /// The chat's items from `start` on, which it asked for.
+    public mutating func update(_ items: [ChatItem], from start: Int) {
+        if start != past.items { past = (0, [], []) }
+        unchanged = past.entries.count
+        let cut = items.lastIndex { $0.opensTurn } ?? 0
+        if cut > 0 {
+            let over = Array(items[..<cut])
+            past = (start + cut, past.entries + ChatEntry.entries(over), over.changedFiles(after: past.changes))
+        }
+        let last = cut > 0 ? Array(items[cut...]) : items
+        all = past.entries + ChatEntry.entries(last)
+        changes = last.changedFiles(after: past.changes)
+    }
+}
+
+extension ChatItem {
+    /// Everything before it is over: the cards of what was made come before it (`ChatEntry.entries`).
+    var opensTurn: Bool {
+        switch body {
+        case .user, .command, .note(.handover), .note(.report): true
+        default: false
+        }
     }
 }

@@ -130,6 +130,7 @@ enum ToolWords {
             call.artifact = ArtifactLink(title: title, path: path)
             return call
         }
+        if name.hasPrefix(LeadTools.prefix) { return LeadTools.call(String(name.dropFirst(LeadTools.prefix.count)), input) }
         if name.hasPrefix("mcp__") {
             let parts = name.dropFirst(5).components(separatedBy: "__")
             let words = { (s: String) in s.replacingOccurrences(of: "claude_ai_", with: "").replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ") }
@@ -149,9 +150,15 @@ enum ToolWords {
         return first + plain.dropFirst(first.count).lowercased()
     }
 
-    private static func details(_ input: [String: Any]) -> String {
+    static func details(_ input: [String: Any]) -> String {
         guard !input.isEmpty, let data = try? JSONSerialization.data(withJSONObject: input, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return "" }
-        return String(String(decoding: data, as: UTF8.self).prefix(2_000))
+        return cut(String(decoding: data, as: UTF8.self), 2_000)
+    }
+
+    /// Text cut to size, and how much of it isn't there: what the person is asked about never ends without a sign.
+    static func cut(_ text: String, _ most: Int) -> String {
+        guard text.count > most else { return text }
+        return text.prefix(most) + "\n[… and \(text.count - most) more characters]"
     }
 
     /// The exact lines changed, from Claude Code's own record of the edit.
@@ -174,7 +181,9 @@ enum ToolWords {
             }
         }
         if lines.isEmpty, isNew, let content = info["content"] as? String {
-            lines = content.split(separator: "\n", omittingEmptySubsequences: false).prefix(2_000).enumerated().map { .init(.added, String($1), $0 + 1) }
+            // The end of the last line isn't one more line.
+            let texts = content.split(separator: "\n", omittingEmptySubsequences: false), whole = texts.count > 1 && texts.last?.isEmpty == true ? texts.dropLast() : texts[...]
+            lines = whole.prefix(2_000).enumerated().map { .init(.added, String($1), $0 + 1) }
         }
         return lines.isEmpty ? nil : FileChange(path: path, isNew: isNew, lines: lines)
     }

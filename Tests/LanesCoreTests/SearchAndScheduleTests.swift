@@ -29,6 +29,29 @@ struct ConversationSearchTests {
     }
 }
 
+@Suite("Searching what other agents said")
+struct AgentSearchTests {
+    @Test func findsWhatWasSaidWithThemAndOnlyThePersonsOwnWordsInAHandover() throws {
+        let dir = TempDir("search")
+        let log = ChatLog(file: dir.path("chats/one.jsonl"))
+        let items = [ChatItem(id: "1", date: Date(), body: .user(text: "Look at the discount", images: [])), ChatItem(id: "2", date: Date(), body: .text("The voucher is applied twice"), maker: .codex)]
+        try log.append(items)
+        let index = try #require(ConversationSearch(file: dir.path("index/search.db")))
+        let entry = ConversationHistory.Entry(id: "one", title: "Discount", folder: "/x", lastUsed: Date(timeIntervalSince1970: 5), size: 9)
+        #expect(index.update([(entry, log.file)]) { ChatLog(file: $0).load() } == 1)
+        #expect(index.search("voucher").first?.conversation == "one" && index.search("voucher").first?.byPerson == false)
+
+        // Claude's own file has the whole of it in front of the message it took over with.
+        let told = Handover.message(items, to: .claude, folder: "/x", words: "Now the footer")
+        #expect(told.contains("voucher"))
+        let line = try JSONSerialization.data(withJSONObject: ["type": "user", "uuid": "u", "cwd": "/x", "message": ["content": told]] as [String: Any])
+        let file = dir.write("home/projects/-x/\(UUID().uuidString.lowercased()).jsonl", String(decoding: line, as: UTF8.self) + "\n")
+        index.update([(.init(id: "two", title: "", folder: "/x", lastUsed: Date(timeIntervalSince1970: 6), size: 1), file)])
+        #expect(index.search("voucher").map(\.conversation) == ["one"] && index.search("footer").map(\.conversation) == ["two"])
+        #expect(ConversationHistory().updated(configFolder: dir.path("home")).newestFirst.map(\.title) == ["Now the footer"])
+    }
+}
+
 @Suite("Scheduled sessions")
 struct ScheduleTests {
     private var calendar: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Asia/Amman")!; return c }
@@ -67,7 +90,7 @@ struct ProblemReportTests {
     @Test func saysNothingAboutWhoOrWhere() throws {
         let home = URL(fileURLWithPath: "/Users/sam")
         let text = ProblemReport.text(lanes: "0.11.0", claude: "2.1.358", macOS: "27.2", chip: "arm64", facts: [("Accounts", "3"), ("Message shown", "“Fix the Acme invoice” can't start.")],
-                                      log: ["opened /Users/sam/projects/secret-plan for sam@example.com with sk-ant-abcdefghijk", "~/Library/Application Support ok", "from /Users/other/x"], home: home)
+                                      log: ["opened /Users/sam/projects/secret-plan for sam@example.com with sk-ant-abcdefghijk", "xai-abcdefgh123, AIzaabcdefghijklmnop, Bearer abcdefgh.1", "~/Library/Application Support ok", "from /Users/other/x"], home: home)
         for word in ["sam", "secret", "example.com", "abcdefgh", "other", "Acme"] { #expect(!text.contains(word)) }
         #expect(text.contains("Claude Code 2.1.358") && text.contains("~/Library"))
         #expect(ProblemReport.issueURL(repository: "a/b", body: text)?.host == "github.com")

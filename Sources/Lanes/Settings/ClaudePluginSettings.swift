@@ -23,7 +23,7 @@ struct ClaudePluginSettings: View {
                     installed(plugins, account, standing)
                     own(.skill, "Skills", "What Claude knows how to do your way. You can also start one with / and its name.", "No skills in this account yet. A skill is a folder with a SKILL.md in it. Ask Claude to write one, and it's listed here.", standing)
                     own(.command, "Commands", "Messages you've saved, started with / and their name.", nil, standing)
-                    own(.agent, "Helpers", "Agents Claude can hand a part of the work to.", nil, standing)
+                    own(.agent, "Agents", "Claude can hand them a part of the work.", nil, standing)
                 }
             }
             .reads(account.id) { await read(account) }
@@ -41,7 +41,7 @@ struct ClaudePluginSettings: View {
     }
 
     private func installed(_ plugins: [ClaudePlugin], _ account: Account, _ standing: ClaudeStanding) -> some View {
-        PageSection(title: "Plugins", detail: "Skills, helpers and connections that come together.") {
+        PageSection(title: "Plugins", detail: "Skills, agents and connections that come together.") {
             Button("Browse plugins…") { model.browsePlugins(account.id) }.buttonStyle(QuietButtonStyle(compact: true))
                 .help("Opens Claude Code's own plugin screen for this account, to find, add and remove them")
         } content: {

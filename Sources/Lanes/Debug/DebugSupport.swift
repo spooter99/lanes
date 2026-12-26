@@ -32,6 +32,8 @@ final class DebugSupport {
         // Pictures without a window on anyone's screen: far to the left, no Dock icon.
         if environment["LANES_DEBUG_OFFSCREEN"] == "1" {
             NSApp.setActivationPolicy(.accessory)
+            // Whatever stands in front of them, and also while the Mac is locked.
+            NSApplication.seenAnyway = true
             // What macOS would have shown goes into notifications.txt, beside the state file.
             let notes = environment["LANES_DEBUG_STATE_FILE"].map { URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("notifications.txt") }
             Notifier.shared.instead = { title, body in
@@ -70,8 +72,10 @@ final class DebugSupport {
         let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil }
         var terminalIndex = 0
         for (index, window) in windows.enumerated() {
-            // Never picture a window showing a sheet, or a sheet: the sign-in sheet is one.
-            guard let view = window.contentView, window.attachedSheet == nil, !window.isSheet else { continue }
+            // Never picture a window showing a sheet, or a sheet: the sign-in sheet is one. Nor one where
+            // another maker's sign-in shows, which has no sheet.
+            guard let view = window.contentView, window.attachedSheet == nil, !window.isSheet,
+                  !allTerminals(in: view).contains(where: { terminal in AppModel.shared.terminals.values.contains { $0.isSignIn && $0.terminal === terminal } }) else { continue }
             let bounds = view.bounds
             // SwiftUI content only shows up when the layer tree is rendered; AppKit's
             // cacheDisplay leaves it blank.
@@ -85,7 +89,7 @@ final class DebugSupport {
                 let url = URL(fileURLWithPath: dir).appendingPathComponent("web.txt")
                 let state = "\(web.url?.lastPathComponent ?? "no page"), loading \(web.isLoading)\n"
                 web.evaluateJavaScript("document.title + '\\n' + (document.body ? document.body.innerText : 'no body')") { value, error in
-                    try? (state + (value as? String ?? "\(String(describing: error))")).write(to: url, atomically: true, encoding: .utf8)
+                    try? Redaction.scrub(state + (value as? String ?? "\(String(describing: error))")).write(to: url, atomically: true, encoding: .utf8)
                 }
             }
             for terminal in allTerminals(in: view) {

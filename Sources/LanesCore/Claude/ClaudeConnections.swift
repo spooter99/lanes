@@ -233,7 +233,7 @@ public struct ClaudePlugin: Equatable, Identifiable, Sendable {
     public let folder: URL?
     /// Only in one project.
     public let project: String?
-    /// "3 skills", "2 helpers", "1 connection"…
+    /// "3 skills", "2 agents", "1 connection"…
     public let holds: [String]
     public let connections: [ClaudeConnection]
 
@@ -259,7 +259,7 @@ public struct ClaudePlugin: Equatable, Identifiable, Sendable {
         let servers = manifest["mcpServers"] as? [String: Any] ?? ClaudeConnection.object(folder.appendingPathComponent(".mcp.json")).map { $0["mcpServers"] as? [String: Any] ?? $0 }
         let connections = ClaudeConnection.plugin(servers, id: id)
         let hooks = ClaudeConnection.object(folder.appendingPathComponent("hooks/hooks.json"))?["hooks"] ?? manifest["hooks"]
-        let counts = [(ClaudeFile.list(.skill, in: folder).count, "skill"), (ClaudeFile.list(.command, in: folder).count, "command"), (ClaudeFile.list(.agent, in: folder).count, "helper"),
+        let counts = [(ClaudeFile.list(.skill, in: folder).count, "skill"), (ClaudeFile.list(.command, in: folder).count, "command"), (ClaudeFile.list(.agent, in: folder).count, "agent"),
                       (connections.count, "connection"), (ClaudeHook.list(hooks).count, "hook")]
         return ClaudePlugin(id: id, what: manifest["description"] as? String ?? "", version: install["version"] as? String ?? manifest["version"] as? String, folder: folder,
                             project: install["projectPath"] as? String, holds: counts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }, connections: connections)

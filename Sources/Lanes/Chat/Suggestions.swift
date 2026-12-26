@@ -42,7 +42,7 @@ struct CommandHint: Identifiable, Equatable {
     /// Commands that open a screen of Claude Code's own: its terminal comes up for them.
     static let opensScreen: Set<String> = ["/model", "/effort", "/rewind", "/usage", "/mcp", "/permissions", "/memory", "/help", "/config", "/plugin",
                                            "/resume", "/agents", "/hooks", "/status", "/diff", "/voice", "/login", "/skills", "/theme", "/remote-control", "/workflows",
-                                           "/tasks", "/export", "/context", "/btw"]
+                                           "/tasks", "/export", "/context", "/btw", "/send-to-project"]
 
     /// Whether running it shows something only the terminal can. With words after the name most
     /// just do it ("/model opus"); a question on the side is answered on a screen either way.
@@ -78,11 +78,13 @@ final class Suggestions {
     enum Item: Identifiable, Equatable {
         case command(CommandHint)
         case file(ProjectFiles.Entry)
+        case agent(Maker)
 
         var id: String {
             switch self {
             case .command(let hint): return hint.name
             case .file(let entry): return "@" + entry.path
+            case .agent(let maker): return "agent " + maker.rawValue
             }
         }
     }
@@ -99,7 +101,8 @@ final class Suggestions {
     var isOpen: Bool { !items.isEmpty }
     var current: Item? { items.indices.contains(selected) ? items[selected] : nil }
 
-    func update(_ now: FieldToken?, commands: [CommandHint], folder: URL?, home: URL) {
+    /// - Parameter agents: who can be asked beside this conversation; only at the start of a message.
+    func update(_ now: FieldToken?, commands: [CommandHint], agents: [Maker] = [], folder: URL?, home: URL) {
         token = now
         search?.cancel()
         guard let now else { closedAt = nil; show([]); return }
@@ -108,11 +111,13 @@ final class Suggestions {
         case .command:
             show(CommandHint.matching(now.query, in: commands).map(Item.command))
         case .file:
-            guard let folder else { show([]); return }
+            let named = now.range.location == 0 ? Mention.matching(now.query, in: agents).map(Item.agent) : []
+            guard let folder else { show(named); return }
+            if !named.isEmpty { show(named + items.filter { if case .file = $0 { true } else { false } }) }
             search = Task { [weak self] in
                 let found = await ProjectFilesCache.shared.matching(now.query, in: folder, home: home, limit: 40)
                 guard !Task.isCancelled, let self, self.token == now else { return }
-                self.show(found.map(Item.file))
+                self.show(named + found.map(Item.file))
             }
         }
     }
@@ -185,6 +190,10 @@ struct SuggestionList: View {
                 Image(systemName: entry.isFolder ? "folder" : "doc").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).frame(width: 16)
                 Text(entry.name).foregroundStyle(Theme.ink).lineLimit(1).layoutPriority(1)
                 Text(entry.parent).font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1).truncationMode(.head)
+            case .agent(let maker):
+                MakerMark(maker: maker, size: 13).frame(width: 16)
+                Text(maker.name).foregroundStyle(Theme.ink).lineLimit(1).layoutPriority(1)
+                Text("Ask it something, beside this conversation").font(.system(size: 12)).foregroundStyle(Theme.inkSecondary).lineLimit(1)
             }
             Spacer(minLength: 0)
         }

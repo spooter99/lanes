@@ -24,6 +24,23 @@ public enum MCPConfigBuilder {
         return servers
     }
 
+    /// Adds tools that Lanes itself gives a session to its file, beside what's there. They're few and needed
+    /// all the time, so Claude Code loads them at once instead of looking for them (`alwaysLoad`, documented).
+    public static func add(_ tools: [MakerTools], to file: URL) throws {
+        var all = servers(in: file)
+        for one in tools { all[one.name] = ["type": "stdio", "command": one.command, "args": one.arguments, "env": one.environment, "alwaysLoad": true] }
+        try write(servers: all, to: file)
+    }
+
+    /// The variables one of a session's servers was given.
+    public static func environment(of server: String, in file: URL) -> [String: String] {
+        (servers(in: file)[server] as? [String: Any])?["env"] as? [String: String] ?? [:]
+    }
+
+    private static func servers(in file: URL) -> [String: Any] {
+        (try? Data(contentsOf: file)).map { servers(globalConfig: $0, projectPaths: []) } ?? [:]
+    }
+
     /// Writes `{"mcpServers": …}` to `file`, readable only by the person (it can hold keys).
     /// Returns false (and writes nothing) when there are no servers.
     @discardableResult

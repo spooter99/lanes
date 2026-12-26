@@ -1,0 +1,369 @@
+#!/usr/bin/python3 -I
+"""A stand-in for OpenAI's Codex: enough of `codex app-server` to try Lanes with. Never goes online.
+
+What it does depends on words in the message: "look at the chart", "build it", "use two agents", "run the tests"
+(asks first), "install" (always asks), "ask me", "edit" or "fix" (changes files in the folder, for real), "search the
+web", "refund" (a connection's tool), "slowly", "reach the limit", "lose the connection", "stop working" (ends in the middle),
+"at length" (a long reply, a word at a time), "print a lot" (50 MB) and "small pieces" (5,000 a second, for ten seconds).
+In plan mode it writes a plan. Anything else gets a short answer.
+
+DEMO_CODEX_SIGNED_OUT=1  signed out, until `codex login`       DEMO_CODEX_PACE=0.1  ten times as fast, for tests
+It keeps its conversations in $CODEX_HOME, or ~/.codex-stand-in: never in the real one's folder.
+"""
+import base64, datetime, difflib, json, os, queue, re, shutil, struct, subprocess, sys, threading, time, uuid, zlib
+VERSION = "0.144.5"
+HOME = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex-stand-in")
+PACE = float(os.environ.get("DEMO_CODEX_PACE", "1"))
+MARK = os.path.join(HOME, "stand-in-signed-in")
+args = sys.argv[1:]
+def signed_in(): return os.path.exists(MARK) or not os.environ.get("DEMO_CODEX_SIGNED_OUT")
+def nap(seconds): time.sleep(seconds * PACE)
+
+if args[:1] in (["--version"], ["-V"]): print("codex-cli " + VERSION); sys.exit()
+if args[:2] == ["login", "status"]:
+    print("Logged in using ChatGPT" if signed_in() else "Not logged in", file=sys.stderr); sys.exit(0 if signed_in() else 1)
+if args[:1] == ["login"]:
+    print("Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\n  (the page to sign in to ChatGPT opens in the browser)\n", flush=True)
+    nap(2); os.makedirs(HOME, exist_ok=True); open(MARK, "w").close(); print("Successfully logged in"); sys.exit()
+if args[:1] == ["logout"]:
+    if os.path.exists(MARK): os.remove(MARK)
+    print("Successfully logged out"); sys.exit()
+if args[:1] != ["app-server"]: sys.exit("This is only a stand-in for Codex: it knows --version, login, logout and app-server.")
+
+LOW, MEDIUM, HIGH, XHIGH = (("low", "Fast responses with lighter reasoning"), ("medium", "Balances speed and reasoning depth for everyday tasks"),
+                            ("high", "Greater reasoning depth for complex problems"), ("xhigh", "Extra high reasoning depth for complex problems"))
+def model(name, title, about, efforts, usual, first=False):
+    return {"id": name, "model": name, "upgrade": None, "upgradeInfo": None, "availabilityNux": None, "displayName": title, "description": about, "hidden": False,
+            "supportedReasoningEfforts": [{"reasoningEffort": e, "description": d} for e, d in efforts], "defaultReasoningEffort": usual, "inputModalities": ["text", "image"],
+            "supportsPersonality": False, "additionalSpeedTiers": [], "serviceTiers": [], "defaultServiceTier": None, "isDefault": first}
+MODELS = [model("gpt-demo-sol", "GPT Demo Sol", "The most capable, for hard work that takes a while.", (LOW, MEDIUM, HIGH, XHIGH), "medium", True),
+          model("gpt-demo-terra", "GPT Demo Terra", "Balanced, for everyday work.", (LOW, MEDIUM, HIGH), "medium"),
+          model("gpt-demo-luna", "GPT Demo Luna", "Fast, for smaller tasks.", (LOW, MEDIUM), "low")]
+
+writing = threading.Lock()
+def out(message):
+    with writing: sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n"); sys.stdout.flush()
+def tell(method, **params): out({"method": method, "params": params})
+def now(): return int(time.time())
+def ms(): return int(time.time() * 1000)
+def limits(used=34):
+    return {"limitId": "codex", "limitName": None, "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": now() + 7400}, "secondary": {"usedPercent": max(18, used - 40), "windowDurationMins": 10080, "resetsAt": now() + 340000},
+            "credits": None, "individualLimit": None, "planType": "plus", "rateLimitReachedType": "rate_limit_reached" if used >= 100 else None}
+
+class Stopped(Exception): pass
+
+class Thread:
+    """A conversation, kept in a file so it can be carried on."""
+    def __init__(s, cwd, tid=None):
+        s.id = tid or str(uuid.uuid4()); s.cwd = os.path.realpath(cwd or os.getcwd()); s.turns = []; s.model = MODELS[0]["model"]; s.effort = None; s.plan = False
+        s.approval, s.sandbox = "on-request", {"type": "readOnly", "networkAccess": False}; s.turn = None; s.used = 9000; s.answers = {}; s.steered = queue.Queue(); s.stop = threading.Event(); s.lock = threading.Lock(); s.left = {}
+        s.name = None; s.source = "vscode"; s.updated = now(); s.lost = False
+    @property
+    def file(s): return os.path.join(HOME, "stand-in-threads", s.id + ".json")
+    def save(s):
+        os.makedirs(os.path.dirname(s.file), exist_ok=True); s.updated = now(); json.dump({"cwd": s.cwd, "turns": s.turns, "used": s.used, "name": s.name, "source": s.source, "updated": s.updated}, open(s.file, "w"))
+    @staticmethod
+    def load(tid):
+        t = Thread(None, tid); d = json.load(open(t.file)); t.cwd, t.turns, t.used = d["cwd"], d["turns"], d["used"]
+        t.name, t.source, t.updated, t.lost = d.get("name"), d.get("source", "vscode"), d.get("updated", now()), d.get("lost", False); return t
+    @staticmethod
+    def saved():
+        """Every one it has kept, the latest first."""
+        at = os.path.join(HOME, "stand-in-threads"); names = os.listdir(at) if os.path.isdir(at) else []
+        return sorted((Thread.load(n[:-5]) for n in names if n.endswith(".json")), key=lambda t: -t.updated)
+    @property
+    def preview(s): return next((c.get("text", "") for t in s.turns for i in t["items"] if i["type"] == "userMessage" for c in i["content"] if c["type"] == "text"), "")
+    def told(s, turns=()):
+        return {"id": s.id, "extra": None, "sessionId": s.id, "forkedFromId": None, "parentThreadId": None, "preview": s.preview, "ephemeral": False, "historyMode": "legacy", "modelProvider": "openai", "createdAt": s.updated, "updatedAt": s.updated, "recencyAt": s.updated,
+                "status": {"type": "idle"}, "path": s.file, "cwd": s.cwd, "cliVersion": VERSION, "source": s.source, "threadSource": None, "agentNickname": None, "agentRole": None, "gitInfo": None, "name": s.name, "turns": list(turns)}
+    def opened(s, turns=()):
+        return {"thread": s.told(turns), "model": s.model, "modelProvider": "openai", "serviceTier": None, "cwd": s.cwd, "runtimeWorkspaceRoots": [s.cwd], "instructionSources": [os.path.join(s.cwd, n) for n in ("AGENTS.md", "CLAUDE.md") if os.path.exists(os.path.join(s.cwd, n))][:1],
+                "approvalPolicy": s.approval, "approvalsReviewer": "user", "sandbox": s.sandbox, "activePermissionProfile": None, "reasoningEffort": s.effort, "multiAgentMode": "explicitRequestOnly"}
+    def settings(s, p):
+        if p.get("model"): s.model = p["model"]
+        if p.get("effort"): s.effort = p["effort"]
+        if p.get("approvalPolicy"): s.approval = p["approvalPolicy"]
+        if p.get("sandboxPolicy"): s.sandbox = p["sandboxPolicy"]
+        if p.get("collaborationMode"): s.plan = p["collaborationMode"]["mode"] == "plan"; s.model = p["collaborationMode"]["settings"]["model"]
+
+class Turn:
+    """One message and the work that follows it, on a thread of its own."""
+    def __init__(s, thread, said, work, helper=None, client=None, steers=True):
+        s.t = thread; s.said = said; s.work = work; s.id = str(uuid.uuid4()); s.items = []; s.began = now(); s.where = helper or thread.id; s.helper = helper; s.client = client
+        # A review begins under another name than the one it's answered with, and is stopped only by that one.
+        s.steers = steers; s.name = s.id if steers else str(uuid.uuid4()); s.going = False
+    def told(s, status="inProgress", error=None, **k): return {"id": s.id, "items": [], "itemsView": "notLoaded", "status": status, "error": error, "startedAt": s.began, "completedAt": None if status == "inProgress" else now(), "durationMs": None, **k}
+    def tell(s, method, **k): tell(method, threadId=s.where, turnId=s.id, **k)
+    def run(s):
+        status, error = "completed", None
+        # It begins a moment after it's answered. Until then there's nothing to stop.
+        if not s.helper: time.sleep(.03)
+        s.going = True; tell("turn/started", threadId=s.where, turn={**s.told(), "id": s.name})
+        if s.said: s.item({"type": "userMessage", "id": str(uuid.uuid4()), "clientId": s.client, "content": s.said})
+        try: s.work(s)
+        except Stopped: status = "interrupted"
+        except Failed as e: status, error = "failed", e.args[0]; s.tell("error", error=error, willRetry=False)
+        if s.helper: tell("turn/completed", threadId=s.where, turn=s.told(status, error)); return
+        s.t.used += 2400; s.usage(); tell("account/rateLimits/updated", rateLimits=limits(100 if error and error["codexErrorInfo"] == "usageLimitExceeded" else 36))
+        with s.t.lock:
+            s.t.turns.append({**s.told(status, error), "items": s.items, "itemsView": "full"}); s.t.turn = None; s.t.steered = queue.Queue(); s.t.save()
+        tell("turn/completed", threadId=s.where, turn=s.told(status, error))
+    def usage(s):
+        last = {"totalTokens": s.t.used, "inputTokens": s.t.used - 400, "cachedInputTokens": s.t.used // 2, "outputTokens": 400, "reasoningOutputTokens": 120}
+        s.tell("thread/tokenUsage/updated", tokenUsage={"total": last, "last": last, "modelContextWindow": 272000})
+    def rest(s, seconds):
+        """Works for a while, unless it's stopped."""
+        end = time.time() + seconds * PACE
+        while time.time() < end or seconds == 0:
+            if s.t.stop.is_set(): raise Stopped()
+            if seconds == 0: return
+            time.sleep(min(.05, max(0, end - time.time())))
+    def start(s, item): s.rest(0); s.tell("item/started", item=item, startedAtMs=ms())
+    def done(s, item): s.items.append(item); s.tell("item/completed", item=item, completedAtMs=ms())
+    def item(s, item): s.start(item); s.done(item)
+    def heard(s):
+        """What the person added meanwhile."""
+        words = []
+        while not s.t.steered.empty():
+            content, client = s.t.steered.get(); s.item({"type": "userMessage", "id": str(uuid.uuid4()), "clientId": client, "content": content}); words.append(text(content))
+        return words
+    # What it can do
+    def think(s, heading, seconds=1.4):
+        item = {"type": "reasoning", "id": "rs_" + uuid.uuid4().hex, "summary": [], "content": []}; s.start(item); s.tell("item/reasoning/summaryPartAdded", itemId=item["id"], summaryIndex=0)
+        for piece in ("**", heading, "**\n\n", "Looking at what is there first."): s.tell("item/reasoning/summaryTextDelta", itemId=item["id"], delta=piece, summaryIndex=0)
+        s.rest(seconds); s.done({**item, "summary": ["**" + heading + "**\n\nLooking at what is there first."]})
+    def say(s, words, phase="final_answer", wait=.035):
+        item = {"type": "agentMessage", "id": "msg_" + uuid.uuid4().hex, "text": "", "phase": phase, "memoryCitation": None}; s.start(item)
+        for piece in re.findall(r"\S+\s*", words): s.tell("item/agentMessage/delta", itemId=item["id"], delta=piece); s.rest(wait)
+        s.done({**item, "text": words})
+    def todo(s, steps, at): s.tell("turn/plan/updated", explanation=None, plan=[{"step": w, "status": "completed" if i < at else "inProgress" if i == at else "pending"} for i, w in enumerate(steps)])
+    def ask(s, method, **k):
+        rid = next_id(); box = queue.Queue(); s.t.answers[rid] = box; out({"method": method, "id": rid, "params": {"threadId": s.where, "turnId": s.id, **k}})
+        try:
+            while True:
+                if s.t.stop.is_set(): raise Stopped()
+                try: return box.get(timeout=.05)
+                except queue.Empty: pass
+        finally: s.t.answers.pop(rid, None); tell("serverRequest/resolved", threadId=s.where, requestId=rid)
+    def command(s, line, lines, code=0, wait=.2, look=None, reason=None):
+        """Runs nothing: says what the command would. Asks first where the real one would."""
+        wrapped = "/bin/zsh -lc " + ("'" + line + "'" if "'" not in line else json.dumps(line)); item = {"type": "commandExecution", "id": "exec-" + str(uuid.uuid4()), "command": wrapped, "cwd": s.t.cwd, "processId": None, "source": "agent", "status": "inProgress",
+                                    "commandActions": [look or {"type": "unknown", "command": line}], "aggregatedOutput": None, "exitCode": None, "durationMs": None}
+        if look and look.get("path") and look["type"] == "read": look["path"] = os.path.join(s.t.cwd, look["path"])
+        # In a sandbox that can't write, most commands need a yes.
+        if not look and not reason and s.t.sandbox["type"] == "readOnly" and s.t.approval != "never": reason = "Do you want me to run this outside the sandbox? It writes files as it goes."
+        must = not look and (reason or s.t.sandbox["type"] == "readOnly"); s.start(item if must else {**item, "processId": "4242", "source": "unifiedExecStartup"})
+        if must and s.t.approval == "never": s.done({**item, "status": "declined"}); return False
+        if must:
+            answer = s.ask("item/commandExecution/requestApproval", itemId=item["id"], startedAtMs=ms(), environmentId="local", **({"reason": reason} if reason else {}), command=wrapped, cwd=s.t.cwd, commandActions=item["commandActions"], proposedExecpolicyAmendment=line.split()[:2],
+                           availableDecisions=["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": line.split()[:2]}}, "cancel"])
+            if (answer.get("result") or {}).get("decision", "decline") in ("decline", "cancel"):
+                s.done({**item, "status": "declined"})
+                if (answer.get("result") or {}).get("decision") == "cancel": raise Stopped()
+                return False
+        item.update(processId="4242", source="unifiedExecStartup"); began = time.time(); told = ""
+        for one in lines: s.rest(wait); told += one + "\n"; s.tell("item/commandExecution/outputDelta", itemId=item["id"], delta=one + "\n")
+        s.done({**item, "status": "failed" if code else "completed", "aggregatedOutput": told, "exitCode": code, "durationMs": int((time.time() - began) * 1000)}); return True
+    def change(s, files):
+        """Changes files in the folder, for real. files: name → its new text, or None to delete it."""
+        changes = []
+        for name, new in files.items():
+            path = os.path.join(s.t.cwd, name); old = open(path).read() if os.path.exists(path) else None
+            if old == new: continue
+            diff = "".join(list(difflib.unified_diff((old or "").splitlines(True), new.splitlines(True), n=3))[2:]) if old is not None and new is not None else (new if new is not None else old)
+            changes.append({"path": path, "kind": {"type": "add"} if old is None else {"type": "delete"} if new is None else {"type": "update", "move_path": None}, "diff": re.sub(r"^(@@ .*? @@)\n", r"\1\n", diff, flags=re.M)})
+        item = {"type": "fileChange", "id": "exec-" + str(uuid.uuid4()), "changes": changes, "status": "inProgress"}; s.start(item)
+        looks = s.t.sandbox["type"] == "readOnly"
+        if looks and s.t.approval == "never": s.done({**item, "status": "declined"}); return False
+        if looks:
+            answer = (s.ask("item/fileChange/requestApproval", itemId=item["id"], startedAtMs=ms(), reason=None, grantRoot=None).get("result") or {}).get("decision", "decline")
+            if answer in ("decline", "cancel"):
+                s.done({**item, "status": "declined"})
+                if answer == "cancel": raise Stopped()
+                return False
+        for name, new in files.items():
+            path = os.path.join(s.t.cwd, name)
+            if new is None: os.remove(path); continue
+            os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write(new)
+        s.rest(.3); s.done({**item, "status": "completed"}); return True
+    def tool(s, server, name, given, result, must=False):
+        item = {"type": "mcpToolCall", "id": "exec-" + str(uuid.uuid4()), "server": server, "tool": name, "status": "inProgress", "arguments": given, "appContext": None, "pluginId": None, "result": None, "error": None, "durationMs": None}; s.start(item)
+        if must:
+            answer = s.ask("mcpServer/elicitation/request", serverName=server, mode="form", _meta={"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"], "tool_description": "Gives an order's money back", "tool_params": given, "tool_params_display": [{"name": k, "value": v, "display_name": k} for k, v in given.items()]},
+                           message=f'Allow the {server} MCP server to run tool "{name}"?', requestedSchema={"type": "object", "properties": {}}).get("result") or {}
+            if answer.get("action") != "accept": s.done({**item, "status": "failed", "error": {"message": "user rejected MCP tool call"}}); return False
+        s.rest(.5); s.done({**item, "status": "completed", "result": {"content": [{"type": "text", "text": result}], "structuredContent": None, "_meta": None}, "durationMs": 500}); return True
+
+class Failed(Exception): pass
+ids = [-1]
+def next_id(): ids[0] += 1; return ids[0]
+def text(content): return "\n".join(c["text"] for c in content if c["type"] == "text")
+
+# MARK: What it does with a message
+CART = "import { round } from './money'\n\nexport function total(lines: Line[]) {\n  const sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\n  return round(sum)\n}\n"
+def edits(s):
+    cart = os.path.join(s.t.cwd, "src/cart.ts"); old = open(cart).read() if os.path.exists(cart) else CART
+    steps = ["See how the total is made", "Add the discount", "Cover it with a test", "Run every test"]; s.todo(steps, 0)
+    s.say("I'll look at how the total is made first, then add the discount beside it.", "commentary")
+    s.command("rg -n total src", ["src/cart.ts:3:export function total(lines: Line[]) {"], look={"type": "search", "command": "rg -n total src", "query": "total", "path": "src"})
+    s.command("sed -n '1,80p' src/cart.ts", old.splitlines(), wait=.02, look={"type": "read", "command": "sed -n '1,80p' src/cart.ts", "name": "cart.ts", "path": "src/cart.ts"})
+    s.todo(steps, 1); s.think("Adding the discount before rounding")
+    new = old if "discounted" in old else old.replace("export function total(lines: Line[]) {", "export function total(lines: Line[], code?: string) {").replace("  return round(sum)", "  return round(discounted(sum, code))").replace("import { round } from './money'", "import { discounted } from './discount'\nimport { round } from './money'")
+    if new == old: new = old + "\n// " + datetime.date.today().isoformat() + ": looked at again\n"
+    if not s.change({"src/cart.ts": new, "src/discount.ts": "const codes: Record<string, number> = { WELCOME10: 0.1, FRIENDS20: 0.2 }\n\n/** The sum less what the code takes off. An unknown code takes off nothing. */\nexport function discounted(sum: number, code?: string) {\n  return sum * (1 - (codes[code ?? ''] ?? 0))\n}\n"}):
+        s.say("Nothing was changed. Tell me what you'd like instead."); return
+    s.todo(steps, 2)
+    s.change({"src/discount.test.ts": "import { total } from './cart'\n\ntest('a code comes off before rounding', () => {\n  expect(total([{ price: 8.165, qty: 3 }], 'WELCOME10')).toBe(22.05)\n})\n"}); s.todo(steps, 3)
+    ran = s.command("npm test", ["", "> shop@1.4.0 test", "> vitest run", "", " ✓ src/cart.test.ts (11 tests)", " ✓ src/discount.test.ts (1 test)", "", " Tests  12 passed (12)"]); s.todo(steps, 4)
+    s.say("Discount codes work now. The code comes off the sum **before** it's rounded, so totals stay right to the cent.\n\n- `src/discount.ts` holds the codes: `WELCOME10` and `FRIENDS20`\n- `total()` in `src/cart.ts` takes the code as a second value\n- An unknown code takes off nothing\n\n" + ("All 12 tests pass." if ran else "I didn't run the tests."))
+def tests(s):
+    if s.command("npm test", ["", "> shop@1.4.0 test", "> vitest run", "", " ✓ src/cart.test.ts (11 tests)", "", " Tests  11 passed (11)"]): s.say("All 11 tests pass.")
+    else: s.say("I didn't run them. Say so when you'd like me to.")
+def installs(s):
+    if s.command("npm install zod", ["", "added 1 package in 2s"], wait=.6, reason="Do you want me to download and install zod?"): s.say("`zod` is installed.")
+    else: s.say("Nothing was installed. It can be done without: the check is a few lines.")
+def asks(s):
+    s.think("Two things to settle first", .8)
+    answer = s.ask("item/tool/requestUserInput", itemId="call_" + uuid.uuid4().hex, autoResolutionMs=None, questions=[
+        {"id": "where", "header": "Where", "question": "Where should the discount code go?", "isOther": True, "isSecret": False, "options": [{"label": "In the cart (Recommended)", "description": "Beside the total, before paying"}, {"label": "At checkout", "description": "On the payment page"}]},
+        {"id": "many", "header": "How many", "question": "Can people use more than one code?", "isOther": True, "isSecret": False, "options": [{"label": "One at a time", "description": "The last one counts"}, {"label": "As many as they like", "description": "They add up"}]}])
+    said = (answer.get("result") or {}).get("answers") or {}; given = [a.replace("user_note: ", "") for q in ("where", "many") for a in said.get(q, {}).get("answers", [])]
+    s.say("Good. I'll go with: " + "; ".join(given) + "." if given else "No answer, so I'll put it in the cart, one code at a time.")
+def builds(s): s.command("npm run build", [f"[{n}/8] bundling {f}" for n, f in enumerate(("cart", "checkout", "account", "orders", "search", "emails", "admin", "assets"), 1)] + ["built in 8.1s"], wait=1); s.say("Built.")
+def slowly(s):
+    for heading, line in (("Reading the orders", "cat orders.json"), ("Adding them up", "npm run totals"), ("Comparing the two", "npm run compare")) * 2:
+        s.think(heading, 1); s.command(line, [f"order {1000 + n} total {24 + n / 100:.2f}" for n in range(6)], wait=.6, look={"type": "read", "command": line, "name": "orders.json", "path": "orders.json"} if line.startswith("cat") else None)
+        for words in s.heard(): s.say("Noted: " + words.split("\n")[0], "commentary")
+    s.say("The orders add up. **Nothing is a cent off** any more.")
+def drawing(path, w=960, h=600):
+    bars = [.35, .5, .42, .66, .58, .8, .92]; rows = []; step = (w - 120) // len(bars)
+    for y in range(h):
+        rows.append(b"\0" + b"".join(bytes((16, 163, 127)) if 60 <= x < 60 + step * len(bars) and 16 < (x - 60) % step < step - 16 and h - 50 - bars[(x - 60) // step] * (h - 120) < y < h - 50 else bytes((250, 249, 245)) for x in range(w)))
+    part = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(rows))) + part(b"IEND", b""))
+def looks(s):
+    for name in ("sales.png", "sales-before.png"):
+        path = os.path.join(s.t.cwd, name)
+        if not os.path.exists(path): drawing(path)
+        s.item({"type": "imageView", "id": "exec-" + str(uuid.uuid4()), "path": path}); s.rest(.4)
+    s.say("Sales went up every day but two, and Sunday was the best.")
+def searches(s):
+    for action, words in (({"type": "search", "query": "vitest 4 release notes", "queries": ["vitest 4 release notes", "vitest 4 breaking changes"]}, "vitest 4 release notes"), ({"type": "openPage", "url": "https://vitest.dev/blog/"}, "https://vitest.dev/blog/")):
+        item = {"type": "webSearch", "id": "ws_" + uuid.uuid4().hex, "query": words, "action": action}; s.start(item); s.rest(.8); s.done(item)
+    s.say("The new version needs Node 20 or later, and nothing here uses what it took out. It's safe to update.")
+def refunds(s):
+    s.tool("shop-admin", "find_order", {"order": "1001"}, "Order 1001: 3 × beans, $24.51, paid")
+    done = s.tool("shop-admin", "refund", {"order": "1001", "amount": "0.01"}, "Refunded $0.01", must=True); s.say("The cent is on its way back." if done else "I left the order as it is.")
+def helpers(s):
+    s.say("Two agents will look into it, and I'll sum up what they find.", "commentary"); running = []
+    for name, line, words in (("read_the_cart_code", "sed -n '1,80p' src/cart.ts", "The total is rounded once, at the end."), ("check_how_refunds_round", "rg -n 'round(' src", "Refunds call the same `round()`. **One change fixes both.**")):
+        other = str(uuid.uuid4()); s.done({"type": "subAgentActivity", "id": "call_" + uuid.uuid4().hex, "kind": "started", "agentThreadId": other, "agentPath": "/root/" + name})
+        def work(h, line=line, words=words, wait=2 + 2 * len(running)): h.command(line, ["src/cart.ts:5"], wait=wait, look={"type": "search", "command": line, "query": "round", "path": "src"}); h.say(words, wait=.01)
+        t = Turn(s.t, None, work, helper=other); one = threading.Thread(target=t.run, daemon=True); one.start(); running.append(one)
+    item = {"type": "collabAgentToolCall", "id": "call_" + uuid.uuid4().hex, "tool": "wait", "status": "inProgress", "senderThreadId": s.t.id, "receiverThreadIds": [], "prompt": None, "model": None, "reasoningEffort": None, "agentsStates": {}}; s.start(item)
+    while any(one.is_alive() for one in running): s.rest(.05)
+    s.done({**item, "status": "completed"}); s.say("Both agree: the cart rounds once now, and refunds use the same function.")
+PART = "### Part {}\n\nEvery line is rounded **before** it's added, so three half-cents become a whole one. The fix is to add first and round once, at the end, in `total()`.\n\n- Refunds use the same function\n- Old orders keep the total they were charged\n\n```ts\nconst sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\nreturn round(sum)\n```\n\n"
+def at_length(s): s.say("".join(PART.format(n + 1) for n in range(8)), wait=.025)
+def prints(s, pieces, size, pause=0):
+    """A command that prints without end. `pause` is between bursts of a hundred."""
+    line = "node_modules/thing/index.js: 1048 bytes, looked at and left as it was\n"; piece = (line * (size // len(line) + 1))[:size - 1] + "\n"
+    item = {"type": "commandExecution", "id": "exec-" + str(uuid.uuid4()), "command": "/bin/zsh -lc 'npm run everything'", "cwd": s.t.cwd, "processId": "4242", "source": "unifiedExecStartup", "status": "inProgress",
+            "commandActions": [{"type": "unknown", "command": "npm run everything"}], "aggregatedOutput": None, "exitCode": None, "durationMs": None}
+    s.start(item)
+    for n in range(pieces):
+        s.tell("item/commandExecution/outputDelta", itemId=item["id"], delta=piece)
+        if n % 100 == 99: s.rest(pause) if pause else s.rest(0)
+    s.done({**item, "status": "completed", "aggregatedOutput": piece * 20, "exitCode": 0, "durationMs": 1000}); s.say("It printed a lot, and all of it was fine.")
+def prints_a_lot(s): prints(s, 12800, 4096)
+def small_pieces(s): prints(s, 50000, 60, .02)
+def limit(s): s.rest(.5); raise Failed({"message": "You've hit your usage limit. Upgrade to Pro or try again later.", "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
+def loses(s):
+    for n in range(1, 4): s.tell("error", error={"message": f"Reconnecting... {n}/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "additionalDetails": "stream disconnected before completion"}, willRetry=True); s.rest(.8)
+    raise Failed({"message": "stream disconnected before completion: error sending request for url (https://chatgpt.com/backend-api/codex/responses)", "codexErrorInfo": "other", "additionalDetails": None})
+def dies(s): s.say("I'll start with", wait=.1); print("thread 'main' panicked: the stand-in was told to stop", file=sys.stderr, flush=True); os._exit(101)
+def plans(s):
+    s.think("Working out the steps"); s.command("rg -n total src", ["src/cart.ts:3:export function total(lines: Line[]) {"], look={"type": "search", "command": "rg -n total src", "query": "total", "path": "src"}); s.say("I've looked around, and here's how I'd do it.", None)
+    words = "# Discount codes in the cart\n\n1. Add `src/discount.ts` with the codes and what each takes off\n2. Let `total()` take a code, and use it before rounding\n3. Cover it with a test: three lines, one code\n\nNothing else changes: orders without a code keep the same total.\n"; item = {"type": "plan", "id": s.id + "-plan", "text": ""}; s.start(item)
+    for piece in re.findall(r"\S+\s*", words): s.tell("item/plan/delta", itemId=item["id"], delta=piece); s.rest(.02)
+    s.done({**item, "text": words})
+def answers(s):
+    s.think("Reading the question", .9); names = sorted(n for n in os.listdir(s.t.cwd) if not n.startswith("."))[:8]
+    s.command("ls", names, wait=.02, look={"type": "listFiles", "command": "ls", "path": None}); pictures = sum(c["type"] == "localImage" for c in s.said)
+    s.say(("I looked at the picture you sent, and at the folder." if pictures == 1 else "I looked at the pictures you sent, and at the folder." if pictures else "I looked at the folder.") + f" It has {len(names)} things in it" + (", " + ", ".join(f"`{n}`" for n in names[:3]) + " among them" if names else "") + ". What would you like to do first?")
+WORK = [("at length", at_length), ("print a lot", prints_a_lot), ("small pieces", small_pieces), ("look at the chart", looks), ("build it", builds), ("two agents", helpers), ("run the tests", tests), ("install", installs), ("ask me", asks), ("slowly", slowly), ("search the web", searches), ("refund", refunds), ("limit", limit), ("lose the connection", loses), ("stop working", dies), ("carry out the plan", edits), ("edit", edits), ("fix", edits), ("discount", edits)]
+def work_for(words, thread):
+    if thread.plan: return plans
+    # With a conversation's history before it, only what the person says now counts.
+    words = words.split("The person's message:")[-1].lower(); return next((do for phrase, do in WORK if phrase in words), answers)
+def compacts(s):
+    item = {"type": "contextCompaction", "id": str(uuid.uuid4())}; s.start(item); s.rest(1.5); s.t.used = 2000; s.done(item)
+def reviews(s, what):
+    s.item({"type": "enteredReviewMode", "id": str(uuid.uuid4()), "review": what}); s.think("Reading the changes", 1.5); s.command("git diff", ["+  return round(discounted(sum, code))"], look={"type": "unknown", "command": "git diff"})
+    words = "The change holds up. One thing to look at:\n\n- **[P2]** `src/cart.ts:6`: an unknown code is taken without a word. The person may think it counted."
+    s.item({"type": "exitedReviewMode", "id": str(uuid.uuid4()), "review": words}); s.item({"type": "agentMessage", "id": "review_rollout_assistant", "text": words, "phase": None, "memoryCitation": None})
+
+# MARK: The protocol
+threads = {}
+def begin(thread, said, work, **k):
+    with thread.lock:
+        thread.stop.clear(); turn = Turn(thread, said, work, **k); thread.turn = turn
+    threading.Thread(target=turn.run, daemon=True).start(); return turn
+def answer(method, p):
+    thread = threads.get(p.get("threadId"))
+    if method == "initialize": return {"userAgent": f"{p['clientInfo']['name']}/{VERSION} (stand-in)", "codexHome": HOME, "platformFamily": "unix", "platformOs": "macos"}
+    if method == "account/read": return {"account": {"type": "chatgpt", "email": "sam@example.com", "planType": "plus"} if signed_in() else None, "requiresOpenaiAuth": True}
+    if method == "account/rateLimits/read":
+        if not signed_in(): raise ValueError("codex account authentication required to read rate limits")
+        return {"rateLimits": limits(), "rateLimitsByLimitId": {"codex": limits()}, "rateLimitResetCredits": None}
+    if method == "model/list": return {"data": MODELS, "nextCursor": None}
+    if method == "collaborationMode/list": return {"data": [{"name": "Plan", "mode": "plan", "model": None, "reasoning_effort": "medium"}, {"name": "Default", "mode": "default", "model": None, "reasoning_effort": None}]}
+    if method == "config/read": return {"config": {"project_doc_fallback_filenames": []}, "origins": {}, "layers": None}
+    if method == "skills/list": return {"data": [{"cwd": c, "errors": [], "skills": [{"name": "release-notes", "description": "Write the notes for a new version, from what was merged since the last one", "path": os.path.join(c, ".agents/skills/release-notes/SKILL.md"), "scope": "repo", "enabled": True}]} for c in p.get("cwds", [])]}
+    if method == "thread/start":
+        thread = Thread(p.get("cwd")); thread.settings(p); threads[thread.id] = thread; threading.Timer(.05, lambda: tell("thread/started", thread=thread.told())).start(); return thread.opened()
+    if method == "thread/resume":
+        if not thread:
+            try: thread = Thread.load(p["threadId"])
+            except OSError: raise ValueError("no rollout found for thread id " + p["threadId"])
+        thread.settings(p); threads[thread.id] = thread; return thread.opened(thread.turns)
+    if method == "thread/list":
+        all = [t for t in Thread.saved() if t.source in (p.get("sourceKinds") or ["cli", "vscode"]) and (not p.get("cwd") or t.cwd == p["cwd"])]; at = int(p.get("cursor") or 0); end = at + min(p.get("limit") or 25, 100)
+        return {"data": [{**t.told(), "status": {"type": "notLoaded"}} for t in all[at:end]], "nextCursor": str(end) if end < len(all) else None, "backwardsCursor": None}
+    if method in ("thread/read", "thread/turns/list") and thread is None:
+        # Only read: it isn't loaded by it.
+        try: thread = Thread.load(p["threadId"])
+        except OSError: pass
+        if thread is None or thread.lost: raise ValueError("thread not loaded: " + p["threadId"])
+    if method == "thread/read": return {"thread": {**thread.told(thread.turns if p.get("includeTurns") else ()), "status": {"type": "idle" if thread.id in threads else "notLoaded"}}}
+    if thread is None: raise ValueError(f"thread not found: {p.get('threadId')}" if "threadId" in p else f"Invalid request: unknown variant `{method}`")
+    if method == "thread/turns/list": 
+        at = int(p.get("cursor") or 0); end = at + (p.get("limit") or 25)
+        return {"data": thread.turns[::-1][at:end], "nextCursor": str(end) if end < len(thread.turns) else None, "backwardsCursor": None}
+    if method == "thread/settings/update": thread.settings(p); return {}
+    if method == "thread/backgroundTerminals/clean": return {}
+    if method == "thread/backgroundTerminals/list": return {"data": [], "nextCursor": None}
+    if method == "turn/start": thread.settings(p); return {"turn": begin(thread, p["input"], work_for(text(p["input"]), thread), client=p.get("clientUserMessageId")).told(startedAt=None)}
+    if method == "turn/steer":
+        if not thread.turn: raise ValueError("no active turn to steer")
+        if not thread.turn.steers: raise ValueError("cannot steer a review turn")
+        thread.steered.put((p["input"], p.get("clientUserMessageId"))); return {"turnId": thread.turn.id}
+    if method == "turn/interrupt":
+        if not thread.turn or not thread.turn.going: raise ValueError("no active turn to interrupt")
+        if p["turnId"] != thread.turn.name: raise ValueError(f"expected active turn id {p['turnId']} but found {thread.turn.name}")
+        thread.stop.set(); return {}
+    if method == "thread/compact/start": begin(thread, None, compacts); return {}
+    if method == "review/start":
+        what = p["target"].get("instructions") or "current changes"; return {"turn": begin(thread, None, lambda s: reviews(s, what), steers=False).told(startedAt=None), "reviewThreadId": thread.id}
+    raise ValueError(f"Invalid request: unknown variant `{method}`")
+for line in sys.stdin:
+    try: message = json.loads(line)
+    except ValueError: continue
+    if "method" not in message:
+        # An answer to something it asked.
+        for thread in threads.values():
+            if message.get("id") in thread.answers: thread.answers[message["id"]].put(message)
+        continue
+    if "id" not in message: continue
+    try: out({"id": message["id"], "result": answer(message["method"], message.get("params") or {})})
+    except ValueError as e: out({"error": {"code": -32600, "message": str(e)}, "id": message["id"]})

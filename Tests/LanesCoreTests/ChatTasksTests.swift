@@ -119,6 +119,16 @@ struct ChatTasksTests {
         #expect(LiveText.pace(behind: 2, isFinal: true) >= 1 && LiveText.pace(behind: 900, isFinal: true) > LiveText.pace(behind: 900, isFinal: false))
     }
 
+    /// Where drawing a few words is much work they come in larger steps, and just as fast.
+    @Test func wordsThatAreMuchWorkComeInLargerSteps() {
+        #expect(LiveText.rest(after: 0.005, isSaving: false) == LiveText.tick && LiveText.rest(after: 0.005, isSaving: true) == LiveText.tick * 2)
+        #expect(LiveText.rest(after: 0.03, isSaving: false) == 0.15 && LiveText.rest(after: 2, isSaving: false) == 0.25)
+        var small = 4_000, large = 4_000
+        for _ in 0..<30 { small -= LiveText.pace(behind: small, isFinal: false) }
+        for _ in 0..<10 { large -= LiveText.pace(behind: large, isFinal: false, after: LiveText.tick * 3) }
+        #expect(abs(small - large) < 60 && small < 700)
+    }
+
     @Test func theModeFromTheScreen() {
         #expect(PermissionMode.read(screen: ["❯ plan mode on is what I typed", "────", "  ⏵⏵ auto mode on (shift+tab to cycle)", ""]) == .auto)
         #expect(PermissionMode.read(screen: ["────", "  ⏸ manual mode on · ? for shortcuts"]) == .manual)
@@ -150,7 +160,7 @@ struct ChatTasksTests {
             try process.run()
             input.fileHandleForWriting.write(Data(json.utf8))
             try input.fileHandleForWriting.close()
-            process.waitUntilExit()
+            process.waitForEnd()
             #expect(process.terminationStatus == 0)
             return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         }

@@ -66,6 +66,8 @@ public struct ScreenQuestion: Equatable, Sendable {
         }
         let hints = rest.joined(separator: " ").lowercased()
         guard hints.contains("esc to"), rest.filter({ !$0.isEmpty }).count <= 3 else { return nil }
+        // An answer that couldn't be read with the others: its own screen shows them all, a card would leave it out.
+        guard !rest.contains(where: { $0.contains(#/^\s*(❯\s*)?\d{1,2}\. \S/#) }) else { return nil }
         result.isTyping = hints.contains("enter to submit") && result.selected != nil
         if result.isOnGoOn { result.selected = nil }
 

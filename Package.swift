@@ -21,11 +21,23 @@ let package = Package(
         ),
         // Keeps sessions running while Lanes is closed. Plain C: it has to stay tiny, one runs per session.
         .executableTarget(name: "lanes-keeper"),
+        // What an agent that leads a project can do in Lanes: the list, how it's asked for (MCP), and the way to the running app.
+        .target(
+            name: "LanesTools",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        // The small program that hands those tools to an agent. One runs for each such conversation.
+        .executableTarget(
+            name: "lanes-tools",
+            dependencies: ["LanesTools"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         // The SwiftUI app.
         .executableTarget(
             name: "Lanes",
             dependencies: [
                 "LanesCore",
+                "LanesTools",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
@@ -33,12 +45,12 @@ let package = Package(
         // The app itself, with the demo's stand-in for Claude Code.
         .testTarget(
             name: "LanesTests",
-            dependencies: ["Lanes", "LanesCore"],
+            dependencies: ["Lanes", "LanesCore", "LanesTools", "lanes-tools"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "LanesCoreTests",
-            dependencies: ["LanesCore"],
+            dependencies: ["LanesCore", "LanesTools", "lanes-tools"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

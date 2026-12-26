@@ -9,13 +9,16 @@ extension AppModel {
         if let known = chats[id] { return known }
         let made = ChatStore(id: id)
         drafts.open(made)
+        made.onNewsBack = { [weak self] in self?.newsCameBack(id) }
         chats[id] = made
         return made
     }
 
     /// Whether the pane shows the chat: for Claude's conversations, unless the terminal was chosen.
     func showsChat(_ id: UUID) -> Bool {
-        canChat(id) && (viewChoice[id] ?? preferences.openAsChat)
+        // The others have no screen of their own.
+        if maker(of: id) != .claude { return true }
+        return canChat(id) && (viewChoice[id] ?? preferences.openAsChat)
     }
 
     /// Claude Code the person started by hand in a terminal stays there: Lanes doesn't know which
@@ -26,13 +29,13 @@ extension AppModel {
     }
 
     func toggleChat(_ id: UUID) {
-        guard canChat(id) else { return }
+        guard canChat(id), maker(of: id) == .claude else { return }
         viewChoice[id] = !showsChat(id)
         chats[id]?.terminalShown = false
     }
 
     func folder(of id: UUID) -> URL? {
-        terminals[id]?.folder ?? records.first { $0.id == id }.map { URL(fileURLWithPath: $0.folder, isDirectory: true) }
+        ownCopy(of: id) ?? terminals[id]?.folder ?? records.first { $0.id == id }.map { URL(fileURLWithPath: $0.folder, isDirectory: true) }
     }
 
     func accountColor(of id: UUID) -> Color {
@@ -41,8 +44,13 @@ extension AppModel {
 
     /// Where Claude Code keeps this conversation, once it has saved something.
     func conversationFile(_ id: UUID) async -> URL? {
-        guard let record = records.first(where: { $0.id == id }), record.hasConversation,
-              let account = account(record.accountId) else { return nil }
+        guard let record = record(id), record.maker == .claude else { return nil }
+        return await claudeFile(record)
+    }
+
+    /// The same, for one another agent has now too.
+    func claudeFile(_ record: SessionRecord) async -> URL? {
+        guard record.hasConversation, let account = account(record.accountId) else { return nil }
         if let known = transcriptPath(record.conversationId) { return known }
         let folder = account.folder.url(home: paths.home), conversation = record.conversationId, original = record.branchOf
         return await Task.detached {
@@ -62,8 +70,20 @@ extension AppModel {
     /// Sends a message, or keeps it until Claude Code can take it: a stopped conversation is
     /// resumed first, and one that's asking something gets it after the answer.
     func sendMessage(_ text: String, to id: UUID) {
+        personSpoke(in: id)
+        // It was waiting for its turn: the person doesn't.
+        startNow(id)
+        passMessage(text, to: id, fromPerson: true)
+    }
+
+    /// The same for words that aren't the person's own: a project's agent writes to its chats. They go to whoever has
+    /// the conversation: only the person's own next message gives it to the agent they chose.
+    func passMessage(_ text: String, to id: UUID, fromPerson: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        // There's more to do in it after all.
+        if record(id)?.resolved == true { setResolved(id, false) }
+        if maker(of: id) != .claude || (fromPerson && chats[id]?.next != nil) || crew.handing.contains(id) { sendToMaker(text, in: id, fromPerson: fromPerson); return }
         if Self.isCommand(text), !text.contains(" ") || text.hasPrefix("/btw ") {
             // One that can't run now goes back in the box.
             if !sendCommand(text, to: id) { chat(id).takeBack(text) }
@@ -75,14 +95,19 @@ extension AppModel {
             chat(id).open(screen: chat(id).screen?.command ?? "")
             return
         }
-        chat(id).sent(text)
-        sendWhenReady(text, to: id)
+        if chats[id]?.isEmpty != false { remember(text, asFirstOf: id) }
+        let words = fromItsCopy(text, id)
+        chat(id).sent(words)
+        pass(words, toClaudeIn: id)
     }
 
     /// Sends it now, or keeps it for Claude Code and picks the conversation up again if it isn't running.
     func sendWhenReady(_ text: String, to id: UUID) {
         chat(id).outbox.append(text)
+        drafts.save()
         flushOutbox(id)
+        // It goes with its first one, once its copy is there.
+        guard !isMakingCopy(id) else { return }
         guard terminals[id]?.isRunning != true || isShellAfterClaude(id) else {
             // Stopping, or on its way to sleep: it carries on as soon as it has ended.
             if terminals[id]?.runState == .stopping { continueAfterExit(id) }
@@ -98,7 +123,7 @@ extension AppModel {
     }
 
     private func pickUp(_ id: UUID) {
-        guard terminals[id]?.isRunning != true || isShellAfterClaude(id), let record = records.first(where: { $0.id == id }) else { return }
+        guard !crew.handing.contains(id), terminals[id]?.isRunning != true || isShellAfterClaude(id), let record = records.first(where: { $0.id == id }) else { return }
         if isEmpty(record) { startFresh(id) } else { resumeUnlessOpen(record) }
         takeBackUnsent(id)
     }
@@ -106,7 +131,7 @@ extension AppModel {
     /// It couldn't start (its folder is gone, or it's open somewhere else), and the window says
     /// why: the words go back in the box instead of waiting out of sight.
     func takeBackUnsent(_ id: UUID) {
-        if terminals[id]?.isRunning != true { chats[id]?.takeBackAll() }
+        if terminals[id]?.isRunning != true, !isMakingCopy(id), !crew.handing.contains(id) { chats[id]?.takeBackAll() }
     }
 
     /// Runs one of Claude Code's commands. Those with a screen of their own bring the terminal up, with
@@ -114,6 +139,10 @@ extension AppModel {
     @discardableResult
     func sendCommand(_ command: String, to id: UUID, about: String? = nil) -> Bool {
         let name = command.split(separator: " ").first.map(String.init) ?? command
+        if crew.handing.contains(id) {
+            passingNote("This conversation is changing hands. Try \(name) again in a moment.")
+            return false
+        }
         if name == "/btw" {
             askOnTheSide(String(command.dropFirst(name.count)), in: id)
             return true
@@ -150,14 +179,17 @@ extension AppModel {
     func closeWhenDone(_ id: UUID) {
         guard let opened = chats[id]?.screen else { return }
         Task {
-            var away = 0, back = 0
+            var away = 0.0, back = 0, looked = Date()
             while let chat = chats[id], chat.terminalShown, chat.screen == opened {
                 try? await Task.sleep(nanoseconds: 200_000_000)
+                // By the clock, not by how often it was looked at: on a busy Mac that can be once a second.
+                let since = Date().timeIntervalSince(looked)
+                looked = Date()
                 guard terminals[id]?.isRunning == true else { return }
                 if activity(of: id).needsYou { back = 0; continue }
                 let atPrompt = PermissionMode.read(screen: screen(id).map(\.text)) != nil
-                if atPrompt { back += 1 } else { away += 1; back = 0 }
-                if away >= 3, back >= 2 { closeScreen(id); return }
+                if atPrompt { back += 1 } else { away += since; back = 0 }
+                if away > 0.5, back >= 2 { closeScreen(id); return }
             }
         }
     }
@@ -338,6 +370,7 @@ extension AppModel {
 
     /// Escape: Claude stops what it's doing.
     func interrupt(_ id: UUID) {
+        if maker(of: id) != .claude || crew.handing.contains(id) || isMakingCopy(id) { interruptMaker(id); return }
         // Once is enough: a second Escape, just after it stopped, begins Claude Code's rewind.
         guard activity(of: id) == .working, Date().timeIntervalSince(chat(id).interruptedAt) > 1 else { return }
         chat(id).interruptedAt = Date()
@@ -364,7 +397,7 @@ extension AppModel {
         text.range(of: #"^/[A-Za-z][\w:.-]*( [^\n\t]*)?$"#, options: .regularExpression) != nil
     }
 
-    /// A link clicked in the chat: files open beside it, web pages in the account's browser.
+    /// A link clicked in the chat: files open beside it, web pages in the account's browser (or the Mac's).
     func openChatLink(_ url: URL, from id: UUID) {
         if url.scheme == nil || url.isFileURL {
             var path = url.isFileURL ? url.path : (url.path.removingPercentEncoding ?? url.path)
@@ -376,7 +409,9 @@ extension AppModel {
             return
         }
         if LocalSite.isLocal(url) { chat(id).panel = .site(url); return }
-        guard let accountId = terminals[id]?.accountId ?? records.first(where: { $0.id == id })?.accountId, let account = account(accountId) else { return }
-        Browsers.openClickedLink(url.absoluteString, with: account.browser)
+        // Before a project's conversation begins, whoever will lead it.
+        let mine = terminals[id]?.accountId ?? records.first { $0.id == id }?.accountId ?? project(id).flatMap { account(for: $0.lead, in: $0) }
+        let account = mine.flatMap(account) ?? (project(id) ?? project(record(id)?.project)).flatMap { account(for: $0.lead, in: $0) }.flatMap(account)
+        Browsers.openClickedLink(url.absoluteString, with: account?.browser ?? .systemDefault)
     }
 }

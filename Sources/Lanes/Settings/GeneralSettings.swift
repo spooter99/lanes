@@ -21,7 +21,7 @@ struct GeneralSettings: View {
             }
             if let loginError { Notice(kind: .error, text: "macOS didn't change it: \(loginError)") }
         }
-        PageSection(title: "Claude Code", detail: "Anthropic's own program, unchanged. Every conversation runs in it.") {
+        PageSection(title: "Claude Code", detail: "Anthropic's own program, unchanged. Every conversation with Claude runs in it.") {
             RowGroup {
                 claude
                 RowLine()

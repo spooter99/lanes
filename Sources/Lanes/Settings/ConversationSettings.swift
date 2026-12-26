@@ -21,12 +21,13 @@ struct ConversationSettings: View {
         RowGroup {
             SwitchRow(.searchInside, isOn: Binding(get: { model.preferences.searchInside }, set: { model.setSearchInside($0) }))
         }
+        ProjectCopiesSettings()
     }
 
     private var detailNote: String {
         switch model.preferences.chatDetail {
         case .summary: "Only what's said, and what came out of it."
-        case .normal: "What's said, and the steps Claude took, folded."
+        case .normal: "What's said, and the steps taken, folded."
         case .verbose: "Every step open, with what it gave back."
         }
     }

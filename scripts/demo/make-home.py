@@ -2,19 +2,20 @@
 """Makes a home folder with made-up accounts and conversations, for trying Lanes and taking pictures.
 Usage: make-home.py FOLDER [--many]   (a new folder; nothing outside it is touched)
 --many: about 110 conversations over the last year, with long and Arabic names, as after months of use"""
-import datetime, json, os, random, re, shutil, sys, uuid
+import datetime, json, os, random, re, shutil, subprocess, sys, uuid
 from claude_setup import write as write_claude_setup
+from projects import write as write_projects
+from earlier import write as write_earlier
 home = os.path.realpath(sys.argv[1]); here = os.path.dirname(os.path.abspath(__file__))
 if os.path.exists(home): sys.exit(f"{home} exists already")
 now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 iso = lambda minutes: (now - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 support = f"{home}/Library/Application Support/Lanes"
 for d in (f"{home}/.local/bin", support, *(f"{home}/projects/{p}/src" for p in ("shop", "habit-app", "notes", "api"))): os.makedirs(d)
-for p in ("shop", "api"): os.makedirs(f"{home}/projects/{p}/.git")
-for program in ("claude", "gh"): shutil.copy(f"{here}/{program}", f"{home}/.local/bin/{program}")
+for program in ("claude", "gh", "codex", "grok", "agy"):
+    if os.path.exists(f"{here}/{program}"): shutil.copy(f"{here}/{program}", f"{home}/.local/bin/{program}")
 # The stand-ins come before anything of the same name on this Mac.
 open(f"{home}/.zshrc", "w").write('export PATH="$HOME/.local/bin:$PATH"\n')
-for p in ("shop", "api"): open(f"{home}/projects/{p}/.git/HEAD", "w").write("ref: refs/heads/" + ("fix/cart-total" if p == "shop" else "main") + "\n")
 share = dict(memory=False, instructions=False, skills=False, settings=False, mcpServers=False)
 accounts, ids = [], {}
 for name, color in (("Work", "teal"), ("Personal", "orange"), ("Studio", "purple")):
@@ -70,6 +71,14 @@ for n, (account, folder, title, minutes, turns) in enumerate(rows, 1):
     records.append(dict(id=str(uuid.uuid4()).upper(), kind="claude", accountId=ids[account], name=f"s{n}", folder=cwd, conversationId=conversation, remoteControl=True, browserControl=False, createdAt=iso(minutes + 60), lastStartedAt=iso(minutes), running=False, autoTitle=title))
 records.append(dict(id=str(uuid.uuid4()).upper(), kind="terminal", accountId=ids["Work"], name="shop", folder=shop, conversationId="", remoteControl=False, browserControl=False, createdAt=iso(200), lastStartedAt=iso(200), running=False))
 records.append(dict(id=str(uuid.uuid4()).upper(), kind="claude", accountId=ids["Studio"], name="empty", folder=f"{home}/projects/notes", conversationId=str(uuid.uuid4()), remoteControl=False, browserControl=False, createdAt=iso(300), lastStartedAt=iso(300), running=False))
+records += write_projects(home, ids)
 json.dump(records, open(f"{support}/sessions.json", "w"))
 write_claude_setup(home)
+write_earlier(home)
+# Real git projects, so that agents can work in copies of them. This Mac's own git settings stay out of it.
+clean = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", **{f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Sam"), ("EMAIL", "sam@example.com"))}, **{k: os.environ[k] for k in ("DEVELOPER_DIR",) if k in os.environ}}
+for p, branch in (("shop", "fix/cart-total"), ("api", "main")):
+    top = f"{home}/projects/{p}"
+    if not os.listdir(f"{top}/src"): open(f"{top}/src/index.ts", "w").write("export const name = '" + p + "'\n")
+    for command in (["init", "-q", "-b", branch], ["add", "-A"], ["commit", "-qm", "The " + p]): subprocess.run(["git", "-C", top, *command], env=clean, check=True)
 print(f"{home}: {len(accounts)} accounts, {len(records)} conversations and terminals")

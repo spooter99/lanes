@@ -52,6 +52,19 @@ import Testing
         #expect(ToolWords.call("SendUserFile", ["files": ["/a", "/b"]]).words == "Sent you 2 files")
     }
 
+    @Test func anAgentsOwnNotesArentThePersons() {
+        func write(_ path: String) -> ChatItem {
+            var call = ToolCall(kind: .write, title: "Write", detail: path)
+            (call.state, call.path, call.change) = (.done, path, FileChange(path: path, isNew: true, lines: [.init(.added, "a", 1)]))
+            return ChatItem(id: path, body: .tool(call))
+        }
+        let items = [write("/L/projects/7E57AB1E-0000-4000-8000-000000000001/memory/MEMORY.md"), write("/Users/sam/.claude/projects/-shop/memory/style.md"), write("/shop/docs/memory/plan.md"),
+                     // Someone's own work, in a folder with that name: its changes always show.
+                     write("/Users/sam/projects/app/memory/cache.md")]
+        let cards = ChatEntry.entries(items).compactMap { entry -> String? in if case .artifact(_, let link) = entry { return link.path } else { return nil } }
+        #expect(cards == ["/shop/docs/memory/plan.md", "/Users/sam/projects/app/memory/cache.md"] && Set(items.changedFiles.map(\.path)) == Set(cards))
+    }
+
     @Test func stepsThatSayTheSameTakeOneLine() {
         func step(_ id: String, _ name: String, _ input: [String: Any] = [:], picture: Bool = false, state: ToolCall.State = .done) -> ChatItem {
             var call = ToolWords.call(name, input)

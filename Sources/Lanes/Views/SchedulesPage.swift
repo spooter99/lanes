@@ -29,7 +29,7 @@ struct SchedulesPage: View {
                         }
                     }
                 }
-                VStack(spacing: 2) { ForEach(model.schedules) { schedule in row(schedule) } }
+                VStack(spacing: 2) { ForEach(model.schedules) { schedule in ScheduleLine(schedule: schedule, last: schedule.id == model.schedules.last?.id) { editing = schedule } } }
             }
             .modifier(PageColumn())
         }
@@ -38,18 +38,30 @@ struct SchedulesPage: View {
     }
 
     private var blank: Schedule? {
-        guard let account = model.accounts.first(where: { model.status($0.id).auth?.loggedIn == true }) ?? model.accounts.first else { return nil }
         let recent = model.recentFolders(for: .claude, limit: 1).first
-        return Schedule(accountId: recent?.account.id ?? account.id, folder: recent?.folder.path ?? model.paths.home.path, message: "")
+        guard let who = recent?.account.id ?? (model.signedInAccounts.first ?? model.accounts.first)?.id ?? model.makersShown.first?.lane else { return nil }
+        let folder = recent?.folder.path ?? model.records.max { $0.lastStartedAt < $1.lastStartedAt }.map { model.projectFolder($0.folder) }
+        return Schedule(accountId: who, folder: folder ?? model.paths.home.path, message: "")
     }
+}
 
-    private func row(_ schedule: Schedule) -> some View {
+/// A scheduled session: what it does, when and where, its switch, and what can be done with it.
+struct ScheduleLine: View {
+    @Environment(AppModel.self) private var model
+    let schedule: Schedule
+    /// On the project's own list, which needn't say which project it is.
+    var inProject = false
+    var last = false
+    let edit: () -> Void
+
+    var body: some View {
+        let project = model.project(schedule.project)
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(schedule.message).font(.system(size: 13.5)).foregroundStyle(Theme.ink).lineLimit(1)
+                Text(schedule.message).font(.system(size: inProject ? 13 : 13.5)).foregroundStyle(Theme.ink).lineLimit(inProject ? 2 : 1)
                 HStack(spacing: 6) {
-                    AccountDot(color: model.account(schedule.accountId)?.color ?? .graphite, size: 7)
-                    Text("\(schedule.words()) · \(URL(fileURLWithPath: schedule.folder).folderName)")
+                    if inProject { EmptyView() } else if let project { ProjectGlyph(project, size: 10) } else if let whose = model.whose(lane: schedule.accountId) { WhoseSign(whose: whose) } else { AccountDot(color: .graphite, size: 7) }
+                    Text(inProject ? schedule.words() : "\(schedule.words()) · \(project?.name ?? URL(fileURLWithPath: schedule.folder).folderName)").lineLimit(1)
                 }
                 .font(.system(size: 12)).foregroundStyle(Theme.inkSecondary)
             }
@@ -58,7 +70,7 @@ struct SchedulesPage: View {
                 .toggleStyle(QuietToggleStyle()).fixedSize().accessibilityLabel("On")
             Menu {
                 Button("Run Now") { model.runSchedule(schedule) }
-                Button("Edit…") { editing = schedule }
+                Button("Edit…", action: edit)
                 Divider()
                 Button("Delete", role: .destructive) { model.removeSchedule(schedule.id) }
             } label: { Image(systemName: "ellipsis") }
@@ -66,13 +78,13 @@ struct SchedulesPage: View {
         }
         .padding(.vertical, 11)
         .opacity(schedule.isOn ? 1 : 0.55)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .overlay(alignment: .bottom) { if !last { Rectangle().fill(Theme.line).frame(height: 1) } }
         .contentShape(Rectangle())
-        .onTapGesture { editing = schedule }
+        .onTapGesture(perform: edit)
     }
 }
 
-private struct ScheduleSheet: View {
+struct ScheduleSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State var schedule: Schedule
@@ -80,8 +92,8 @@ private struct ScheduleSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Scheduled session").font(Theme.title(17)).foregroundStyle(Theme.ink)
-            MessageField(text: $schedule.message, height: $height, placeholder: "What should Claude do?", onSend: {}, onFiles: { _ in })
+            Text(schedule.project == nil ? "Scheduled session" : "Scheduled chat").font(Theme.title(17)).foregroundStyle(Theme.ink)
+            MessageField(text: $schedule.message, height: $height, placeholder: schedule.project == nil ? "What should \(schedule.maker.name) do?" : "What should the chat do?", onSend: {}, onFiles: { _ in })
                 .frame(height: max(70, height)).padding(12).background(Theme.bubble, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             HStack(spacing: 6) {
                 ForEach(1...7, id: \.self) { day in
@@ -97,15 +109,28 @@ private struct ScheduleSheet: View {
                                                       set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); schedule.hour = c.hour ?? 9; schedule.minute = c.minute ?? 0 }),
                            displayedComponents: .hourAndMinute).labelsHidden()
             }
-            HStack(spacing: 10) {
-                QuietPicker(name: "Account", chosen: model.displayName(schedule.accountId), selection: $schedule.accountId) {
-                    ForEach(model.accounts) { Text(model.displayName($0)).tag($0.id) }
+            if let project = model.project(schedule.project) {
+                // Its usual agent, in its own folder: that's the project's to say.
+                HStack(spacing: 8) {
+                    ProjectGlyph(project, size: 12)
+                    Text("A chat in “\(project.name)”, with \(AgentButton.name(project.worker, model, project))").font(.system(size: 13)).foregroundStyle(Theme.inkSecondary).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    if Worktree.isPossible(in: model.folder(of: project)) { Toggle("In its own copy", isOn: $schedule.ownCopy).font(.system(size: 13)) }
                 }
-                .fixedSize()
-                Button { chooseFolder() } label: { Label(URL(fileURLWithPath: schedule.folder).folderName, systemImage: "folder") }.buttonStyle(QuietButtonStyle())
-                if Worktree.isPossible(in: URL(fileURLWithPath: schedule.folder)) { Toggle("In its own copy", isOn: $schedule.ownCopy).font(.system(size: 13)) }
+            } else {
+                HStack(spacing: 10) {
+                    QuietPicker(name: "Who does it", chosen: model.displayName(schedule.accountId), selection: $schedule.accountId) {
+                        ForEach(model.accounts) { Text(model.displayName($0)).tag($0.id) }
+                        if !model.makersShown.isEmpty { Divider() }
+                        ForEach(model.makersShown) { maker in if let lane = maker.lane { Text(maker.name).tag(lane) } }
+                    }
+                    .fixedSize()
+                    Button { chooseFolder() } label: { Label(URL(fileURLWithPath: schedule.folder).folderName, systemImage: "folder") }.buttonStyle(QuietButtonStyle())
+                    // Claude Code makes that copy itself.
+                    if schedule.maker == .claude, Worktree.isPossible(in: URL(fileURLWithPath: schedule.folder)) { Toggle("In its own copy", isOn: $schedule.ownCopy).font(.system(size: 13)) }
+                }
             }
-            Text("Claude may stop to ask for permission. Lanes tells you when it does.").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary)
+            Text("\(schedule.project == nil ? schedule.maker.name : "It") may stop to ask for permission. Lanes tells you when it does.").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)

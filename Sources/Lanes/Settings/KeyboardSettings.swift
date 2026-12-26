@@ -20,6 +20,8 @@ struct Shortcut: Identifiable {
     static let groups: [(name: String, shortcuts: [Shortcut])] = [
         ("Anywhere", [
             Shortcut("New session", "⌘ N", words: "start conversation chat"),
+            Shortcut("New project", "⌥ ⌘ N", words: "start make stream of work"),
+            Shortcut("Every project", "⌥ ⌘ P", words: "projects page list"),
             Shortcut("Go to anything", "⌘ K", words: "search find palette open conversation folder action"),
             Shortcut("The next one that needs you", "⌘ J", words: "waiting permission question"),
             Shortcut("Show or hide the sidebar", "⌃ ⌘ S"),
@@ -41,8 +43,13 @@ struct Shortcut: Identifiable {
         ]),
         ("In a conversation", [
             Shortcut("Switch between the chat and its terminal", "⌥ ⌘ T"),
+            Shortcut("Compare what several agents did", "⌃ ⌘ C", words: "together results side by side keep"),
             Shortcut("Its details", "⌘ I", words: "info branch model pull request context"),
-            Shortcut("Stop Claude", "Esc", words: "interrupt cancel escape"),
+            Shortcut("What's in this chat", "⌥ ⌘ I", words: "remote control artifacts files panel side show hide"),
+            Shortcut("A project's Overview", "⌥ ⌘ O", words: "chats context instructions memory show hide"),
+            Shortcut("A new chat in the project that's open", "⌃ ⌘ N", words: "start thread"),
+            Shortcut("Choose the agent and its model", "⌥ ⌘ M", words: "switch claude codex grok gemini opus sonnet haiku gpt hand over"),
+            Shortcut("Stop what it's doing", "Esc", words: "interrupt cancel escape claude agent"),
             Shortcut("Close what's open beside the chat", "Esc", words: "panel escape"),
             Shortcut("Ask something on the side", "⌘ ;", words: "btw question quick"),
             Shortcut("How much the chat shows: summary, normal, everything", "⌃ O", words: "verbose detail steps"),

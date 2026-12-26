@@ -66,6 +66,19 @@ public struct AppPaths: Sendable, Equatable {
 
     public var accountsFile: URL { appSupport.appendingPathComponent("accounts.json") }
     public var sessionsFile: URL { appSupport.appendingPathComponent("sessions.json") }
+    /// Conversations another maker's agent has or had a part in. A file of their own: a Lanes from before
+    /// them would read them as Claude's.
+    public var sharedSessionsFile: URL { appSupport.appendingPathComponent("shared-sessions.json") }
+    /// The person's projects, and what each keeps (`ProjectStore`).
+    public var projectsDirectory: URL { appSupport.appendingPathComponent("projects", isDirectory: true) }
+    /// Where a project's agents reach the running Lanes (`lanes-tools`).
+    public var toolsSocket: URL { appSupport.appendingPathComponent("tools.sock") }
+    /// What each maker's program last said about itself, so its models show at once.
+    public var makersFile: URL { appSupport.appendingPathComponent("makers.json") }
+    /// The projects that may start programs of their own (`ProjectTrust`).
+    public var trustFile: URL { appSupport.appendingPathComponent("trusted.json") }
+    /// What was said in those, one file each (`ChatLog`).
+    public var chatsDirectory: URL { appSupport.appendingPathComponent("chats", isDirectory: true) }
     public var sharingStateFile: URL { appSupport.appendingPathComponent("sharing-state.json") }
     /// The last usage each account reported, so it survives restarts.
     public var usageFile: URL { appSupport.appendingPathComponent("usage.json") }

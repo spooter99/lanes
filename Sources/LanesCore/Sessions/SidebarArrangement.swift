@@ -26,9 +26,11 @@ public struct SidebarArrangement: Codable, Equatable, Hashable, Sendable {
 
     /// The groups to show, each in order. Pinned conversations come first, in a group of their own,
     /// and aren't repeated below. Every account has a group, even an empty one: that's where its
-    /// first conversation starts. (Not while only running ones show.)
+    /// first conversation starts. (Not while only running ones show.) One that helps beside another, or
+    /// that began together with others, comes right under it, whoever's it is.
     public func groups(_ conversations: [ListedConversation], accounts: [UUID], now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> [ConversationGroup] {
-        let sorted = conversations.filter { !runningOnly || $0.running }.sorted(by: before)
+        let (heads, followers) = ConversationFamilies.split(conversations.filter { !runningOnly || $0.running })
+        let sorted = heads.sorted(by: before)
         let pinned = sorted.filter(\.pinned), rest = sorted.filter { !$0.pinned }
         var out = pinned.isEmpty ? [] : [ConversationGroup(kind: .pinned, title: "Pinned", ids: pinned.map(\.id))]
         switch grouping {
@@ -60,7 +62,12 @@ public struct SidebarArrangement: Codable, Equatable, Hashable, Sendable {
                 if out.last?.kind == .day(day) { out[out.count - 1].ids.append(one.id) } else { out.append(ConversationGroup(kind: .day(day), title: day, ids: [one.id])) }
             }
         }
-        return out
+        return followers.isEmpty ? out : out.map { group in
+            var group = group
+            group.ids = group.ids.flatMap { [$0] + (followers[$0] ?? []) }
+            group.under = Set(group.ids.flatMap { followers[$0] ?? [] })
+            return group
+        }
     }
 
     private func before(_ a: ListedConversation, _ b: ListedConversation) -> Bool {
@@ -103,8 +110,13 @@ public struct ListedConversation: Equatable, Sendable {
     public var running: Bool
     /// One of Lanes' own shells, which isn't kept.
     public var isShell: Bool
+    /// The conversation it was opened from, to help beside it.
+    public var beside: UUID?
+    /// Shared by those that began at once, with the same task.
+    public var together: UUID?
 
-    public init(id: UUID, accountId: UUID, folder: String, title: String, lastActive: Date, created: Date, pinned: Bool = false, running: Bool = false, isShell: Bool = false) {
+    public init(id: UUID, accountId: UUID, folder: String, title: String, lastActive: Date, created: Date, pinned: Bool = false, running: Bool = false, isShell: Bool = false,
+                beside: UUID? = nil, together: UUID? = nil) {
         self.id = id
         self.accountId = accountId
         self.folder = folder
@@ -114,6 +126,46 @@ public struct ListedConversation: Equatable, Sendable {
         self.pinned = pinned
         self.running = running
         self.isShell = isShell
+        self.beside = beside
+        self.together = together
+    }
+}
+
+/// Which conversations stand under another in the list: the ones that help beside it, and the others that
+/// began together with it.
+enum ConversationFamilies {
+    /// Those that stand by themselves, each as recent as the latest under it; and by them, the ones
+    /// under them, oldest first. A pinned one always stands by itself.
+    static func split(_ all: [ListedConversation]) -> (heads: [ListedConversation], followers: [UUID: [UUID]]) {
+        guard all.contains(where: { $0.beside != nil || $0.together != nil }) else { return (all, [:]) }
+        let byId = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
+        let oldest = { (a: ListedConversation, b: ListedConversation) in (a.created, a.id.uuidString) < (b.created, b.id.uuidString) }
+        // Of several that began at once, the first one stands for all.
+        let firsts = Dictionary(grouping: all.filter { $0.together != nil && $0.beside == nil && !$0.pinned }) { $0.together! }.compactMapValues { $0.min(by: oldest)?.id }
+        func above(_ one: ListedConversation) -> UUID? {
+            guard !one.pinned else { return nil }
+            let up = one.beside ?? one.together.flatMap { firsts[$0] }
+            return up == one.id || up.flatMap({ byId[$0] }) == nil ? nil : up
+        }
+        func head(_ one: ListedConversation) -> UUID {
+            var at = one, passed: Set<UUID> = [one.id]
+            while let up = above(at), let next = byId[up] {
+                // Round in a circle: no saved list should have that, and none may hang Lanes.
+                guard passed.insert(up).inserted else { return one.id }
+                at = next
+            }
+            return at.id
+        }
+        var heads: [ListedConversation] = [], under: [UUID: [ListedConversation]] = [:]
+        for one in all {
+            let top = head(one)
+            if top == one.id { heads.append(one) } else { under[top, default: []].append(one) }
+        }
+        for index in heads.indices {
+            guard let mine = under[heads[index].id] else { continue }
+            heads[index].lastActive = max(heads[index].lastActive, mine.map(\.lastActive).max()!)
+        }
+        return (heads, under.mapValues { $0.sorted(by: oldest).map(\.id) })
     }
 }
 
@@ -132,14 +184,18 @@ public struct ConversationGroup: Identifiable, Equatable, Sendable {
     /// Empty for an account (its name is the app's to say) and for one long list.
     public let title: String
     public var ids: [UUID]
+    /// Those that stand under the one before them: they help beside it, or began together with it.
+    public var under: Set<UUID> = []
     public var id: Kind { kind }
 
     /// The first `most`, and any further down that `keeps` says are worth seeing, so a list stays
-    /// short without hiding what's going on.
+    /// short without hiding what's going on. Those under another stay with it.
     public func shortened(to most: Int, keeps: (UUID) -> Bool) -> [UUID] {
+        var families: [[UUID]] = []
+        for id in ids { if under.contains(id), !families.isEmpty { families[families.count - 1].append(id) } else { families.append([id]) } }
         // One more than the short list isn't worth a "Show 1 more".
-        guard ids.count > most + 1 else { return ids }
-        return ids.enumerated().filter { $0.offset < most || keeps($0.element) }.map(\.element)
+        guard families.count > most + 1 else { return ids }
+        return families.enumerated().filter { $0.offset < most || $0.element.contains(where: keeps) }.flatMap(\.element)
     }
 }
 

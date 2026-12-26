@@ -60,6 +60,12 @@ struct ChatTranscriptTests {
         #expect(ChatEntry.summary(steps) == "Edited cart.ts, ran a command, read a file")
     }
 
+    @Test func whatWasntAllowedIsntAFailure() {
+        func step(_ output: String, _ state: ToolCall.State = .failed) -> ToolCall { var call = ToolCall(kind: .command, title: "Run the tests", detail: "npm test"); (call.output, call.state) = (output, state); return call }
+        #expect(["You said no.", "It wasn't allowed to run.", "It wasn't allowed to.", "The user doesn't want to proceed with this tool use. The tool use was rejected"].allSatisfy { step($0).wasRefused })
+        #expect(!step("Error: exit 1").wasRefused && !step("You said no.", .done).wasRefused)
+    }
+
     @Test func onlyThePersonsOwnWordsShow() {
         var c = Conversation()
         _ = c.add("user", "a note for Claude", extra: ["isMeta": true])
@@ -136,6 +142,11 @@ struct ChatTranscriptTests {
         dir.write("c.jsonl", c.text)
         #expect(part.updated(from: file, newest: 4_000).items.count == part.items.count + 1)
         #expect(!ChatTranscript().updated(from: file, newest: 40_000_000).isPartial)
+    }
+
+    @Test func aNewFilesLinesAreCountedAsGitDoes() {
+        func added(_ text: String) -> Int? { ToolWords.change(["filePath": "/x/a.md", "type": "create", "content": text])?.added }
+        #expect(added("one\ntwo\n") == 2 && added("one\ntwo") == 2 && added("one\n\n") == 2 && added("one") == 1)
     }
 
     @Test func pagesClaudeMadeGetOneCardEach() throws {
@@ -411,5 +422,57 @@ struct ChatMarkdownTests {
         #expect(words(transcript.updated(from: file)) == ["One"])
         try FileManager.default.removeItem(at: file)
         #expect(words(transcript.updated(from: file)) == ["One", "Two", "Three"])
+    }
+
+    // MARK: Lightness
+
+    @Test func longTextLosesOnlyItsMiddleAndNeverHalfACharacter() {
+        let plain = String(repeating: "0123456789", count: 3_000)
+        #expect(ChatTranscript.clip(plain) == plain.prefix(18_000) + "\n… 6000 characters left out …\n" + plain.suffix(6_000) && ChatTranscript.clip(String(plain.prefix(24_000))) == plain.prefix(24_000))
+        let mixed = String(repeating: "مرحبا 👩‍👩‍👧 é\u{301} ", count: 3_000), cut = ChatTranscript.clip(mixed)
+        #expect(cut.utf16.count < 24_100 && !cut.contains("\u{FFFD}") && cut.unicodeScalars.starts(with: mixed.unicodeScalars.prefix(10_000)))
+        #expect(ChatTranscript.clip((mixed as NSString) as String) == cut)
+        #expect("a``` b ```` c".fences == 2 && "``".fences == 0 && "``````".fences == 2)
+        #expect("abc".contains(byte: 0x62) && !"abc".contains(byte: 0x7A) && ("مرحبا\u{1B}" as NSString as String).contains(byte: 0x1B))
+    }
+
+    @Test func piecesNeverCutACharacter() {
+        let text = "aé日👩‍👩‍👧b"
+        for n in 0...text.utf8.count {
+            let start = text.start(bytes: n), end = text.end(bytes: n)
+            #expect(text.unicodeScalars.starts(with: start.unicodeScalars) && text.unicodeScalars.reversed().starts(with: end.unicodeScalars.reversed()))
+            #expect((max(0, n - 3)...n).contains(start.utf8.count) && (max(0, n - 3)...n).contains(end.utf8.count))
+        }
+    }
+
+    /// It says from which item on it's another conversation than before the look.
+    @Test func aConversationSaysFromWhereItChanged() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("lanes-changed-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func add(_ lines: [String]) throws {
+            let old = (try? Data(contentsOf: file)) ?? Data()
+            try (old + Data((lines.joined(separator: "\n") + "\n").utf8)).write(to: file)
+        }
+        func user(_ id: String, _ text: String, after parent: String) -> String { #"{"type":"user","uuid":"\#(id)","parentUuid":"\#(parent)","message":{"content":"\#(text)"}}"# }
+        func says(_ id: String, _ text: String) -> String { #"{"type":"assistant","uuid":"\#(id)","message":{"content":[{"type":"text","text":"\#(text)"}]}}"# }
+        try add([user("1", "First", after: "0"), says("2", "One"), user("3", "Second", after: "2"),
+                 #"{"type":"assistant","uuid":"4","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}"#])
+        var read = ChatTranscript().updated(from: file)
+        #expect(read.changedFrom == 0 && read.items.count == 4)
+        read = read.updated(from: file)
+        #expect(read.changedFrom == 4)
+        try add([says("5", "Still at it")])
+        read = read.updated(from: file)
+        #expect(read.changedFrom == 4 && read.items.count == 5)
+        try add([#"{"type":"user","uuid":"6","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"a b"}]}}"#])
+        read = read.updated(from: file)
+        #expect(read.changedFrom == 3)
+        // Back to the first answer, and on from there.
+        try add([user("7", "Another way", after: "2")])
+        read = read.updated(from: file)
+        #expect(read.changedFrom == 2 && read.items.count == 3)
+        try Data((user("1", "Only this", after: "0") + "\n").utf8).write(to: file)
+        read = read.updated(from: file)
+        #expect(read.changedFrom == 0 && read.items.count == 1)
     }
 }

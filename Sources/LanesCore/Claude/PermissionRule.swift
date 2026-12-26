@@ -172,7 +172,7 @@ public enum PermissionRule {
             let site = what.dropFirst("domain:".count)
             return site == "*" ? "Opening any site" : site.hasPrefix("*.") ? "Opening any site under \(site.dropFirst(2))" : "Opening \(site)"
         case "WebSearch": return "Searching the web"
-        case "Agent", "Task": return all ? "Starting any helper" : what.contains(":") ? rule : "Starting the helper \(what)"
+        case "Agent", "Task": return all ? "Starting any agent" : what.contains(":") ? rule : "Starting the agent \(what)"
         case "Skill": return all ? "Using any skill" : "Using the skill \(prefix(what) ?? what)"
         case "*": return "Everything"
         default: return rule

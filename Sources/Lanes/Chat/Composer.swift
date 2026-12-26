@@ -12,28 +12,35 @@ struct Composer: View {
     var body: some View {
         let id = chat.id
         let record = model.records.first { $0.id == id }
-        let running = model.terminals[id]?.isRunning == true && model.showsClaude(id)
+        let maker = record?.maker ?? .claude, session = maker == .claude ? nil : model.crew.sessions[id]
+        let running = maker == .claude ? model.terminals[id]?.isRunning == true && model.showsClaude(id) : model.isRunning(id)
         let working = running && model.activity(of: id) == .working
         let account = (model.terminals[id]?.accountId ?? record?.accountId).flatMap(model.account)
         let folder = model.folder(of: id)
         // Nothing said yet: the greeting takes half the page and this the other, so the box is in the middle.
-        let blank = chat.isEmpty && chat.loaded
+        let past = record?.asOf != nil, blank = chat.isEmpty && chat.loaded && !past
         VStack(spacing: 4) {
+            if let session, !working { MakerTrouble(session: session).padding(.bottom, 4) }
+            if past, chat.next == nil { PastNote(id: id).padding(.bottom, 4) }
+            NewsWaits(chat: chat).padding(.bottom, 4)
+            if record?.project != nil, record?.leads == false { ChatWorkNote(id: id, place: .chat).padding(.bottom, 4) }
+            if let next = chat.next { TakeoverNote(chat: chat, next: next).padding(.bottom, 4).transition(.opacity) }
+            else if let asked = Mention.begun(chat.draft), asked != maker, model.helpers(for: id).contains(asked) { BesideNote(chat: chat, asked: asked).padding(.bottom, 4).transition(.opacity) }
             WritingBox(text: $chat.draft, files: $chat.files, commentsOf: chat, placeholder: placeholder(running: running, record: record),
-                       folder: folder, configFolder: account?.folder.url(home: model.paths.home), commands: chat.isEmpty ? CommandHint.forNothingYet : CommandHint.all,
+                       folder: folder, configFolder: account?.folder.url(home: model.paths.home), commands: commands(maker, session), agents: model.helpers(for: id),
                        maxLines: compact ? 6 : 10, suggestionRows: compact ? 4 : 8, focusRequests: chat.focusRequests,
                        onMake: { chat.field = $0 }, history: { chat.sentMessages },
                        onCommand: { run($0.name) }, onSend: send, onEscape: { escape(working) },
-                       onBacktab: running && chat.mode != nil ? { model.setMode(nil, of: id) } : nil) {
+                       onBacktab: session != nil ? { model.nextMakerMode(id) } : running && chat.mode != nil && record?.onlyLooks != true ? { model.setMode(nil, of: id) } : nil) {
                 HStack(spacing: 6) {
                     if working {
                         Button { model.interrupt(id) } label: { RoundedRectangle(cornerRadius: 2, style: .continuous).frame(width: 10, height: 10) }
-                            .buttonStyle(SendButtonStyle(ready: false)).help("Stop (Escape)").accessibilityLabel("Stop Claude")
+                            .buttonStyle(SendButtonStyle(ready: false)).help("Stop (Escape)").accessibilityLabel("Stop \(maker.name)")
                     }
                     if canSend {
                         Button(action: send) { Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold)) }
                             .buttonStyle(SendButtonStyle(ready: true))
-                            .help(working ? "Send now; Claude reads it at its next step" : "Send (Return). Shift-Return starts a new line.")
+                            .help(working ? "Send now; \(maker.name) reads it at its next step" : "Send (Return). Shift-Return starts a new line.")
                             .accessibilityLabel("Send")
                             .transition(.opacity.combined(with: .scale(scale: 0.8)))
                     }
@@ -45,14 +52,15 @@ struct Composer: View {
             .id(id)
             HStack(spacing: 0) {
                 AddMenu(files: $chat.files, text: $chat.draft, folder: folder, configFolder: account?.folder.url(home: model.paths.home), chat: chat) { chat.focusRequests += 1 }
-                if running, let mode = chat.mode { ModeMenu(mode: mode, compact: compact) { model.setMode($0, of: id) } }
+                if maker != .claude { if chat.next == nil { MakerModeMenu(id: id, compact: compact) } } else if chat.next == nil, running, record?.onlyLooks != true, let mode = chat.mode { ModeMenu(mode: mode, compact: compact) { model.setMode($0, of: id) } }
                 Spacer(minLength: 0)
-                if let report = model.reports[id] {
-                    if let name = report.model { ModelMenu(name: name, settled: account.map { model.preferences.claude.with($0.claude).model != nil } ?? false) { model.sendCommand($0, to: id) }.disabled(!running || working) }
-                    if !compact, let effort = report.effort { EffortMenu(level: effort) { model.sendCommand($0, to: id) }.disabled(!running || working) }
+                ModelButton(chat: chat, compact: compact, ready: maker == .claude && running && !working)
+                if !compact {
+                    if maker != .claude || chat.next != nil { MakerEffortMenu(chat: chat) } else if let effort = model.reports[id]?.effort { EffortMenu(level: effort) { model.sendCommand($0, to: id) }.disabled(!running || working) }
                 }
+                if maker != .claude { MakerRing(chat: chat) }
                 // Not an empty ring for a conversation that isn't running: it says nothing.
-                if let account, model.reports[id]?.contextUsed != nil || (running && model.status(account.id).usage?.hasLimits == true) {
+                if maker == .claude, let account, model.reports[id]?.contextUsed != nil || (running && model.status(account.id).usage?.hasLimits == true) {
                     let used = model.reports[id]?.contextUsed
                     ContextRing(used: used, accountId: account.id, makeRoom: running && !working && (used ?? 0) >= 20 ? { run("/compact") } : nil, open: $chat.usageShown)
                 }
@@ -61,11 +69,24 @@ struct Composer: View {
             if blank, !compact { GreetingIdeas(chat: chat).transition(.opacity) }
         }
         .frame(maxHeight: blank ? .infinity : nil, alignment: .top)
+        .animation(.easeOut(duration: 0.15), value: chat.next)
+    }
+
+    private func commands(_ maker: Maker, _ session: MakerSession?) -> [CommandHint] {
+        guard maker == .claude, chat.next == nil else {
+            return (session?.commands ?? []).map { CommandHint(name: "/" + $0.name, what: $0.what, needsWords: $0.hint?.hasPrefix("<") == true) }
+        }
+        return chat.isEmpty ? CommandHint.forNothingYet : CommandHint.all
     }
 
     private func placeholder(running: Bool, record: SessionRecord?) -> String {
+        if let next = chat.next { return "Say what \(next.maker.name) should do" }
+        if !running, model.copyGone(chat.id) != nil { return "This chat can only be read now" }
+        if model.leadDesk.isInLine(chat.id) { return "Write here to start it now" }
+        if let maker = record?.maker, maker != .claude { return chat.isEmpty && record?.asOf == nil ? "Ask \(maker.name) for anything" : "Reply to \(maker.name)" }
         if let record, model.openElsewhere(record) { return "Open somewhere else now. Close it there to carry on here." }
         if chat.isEmpty { return compact ? "Ask for anything" : "Ask for anything, or type / for commands" }
+        if running, !model.makersShown.isEmpty { return compact ? "Reply to Claude" : "Reply to Claude, or type / for commands" }
         return running ? "Type / for commands" : compact ? "Reply to carry on" : "Reply to pick this up again"
     }
 
@@ -90,7 +111,21 @@ extension AppModel {
         // Open in another program: say so, and keep what's written.
         if let record = records.first(where: { $0.id == id }), openElsewhere(record) { requestResume(record); return }
         let words = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if chat.files.isEmpty, Self.isCommand(words) { runWritten(words, in: id); return }
+        if let asked = Mention.read(words), asked.maker != maker(of: id), chat.comments.isEmpty {
+            // It's here and signed out: what's meant for it isn't for the one that has the conversation.
+            if asked.maker != .claude, preferences[asked.maker].on, crew.status(asked.maker).program != nil, crew.status(asked.maker).check.signedIn == false {
+                banner = "\(asked.maker.program) is signed out, so it can't be asked now. Sign in in Settings > Agents."
+                return
+            }
+            if helpers(for: id).contains(asked.maker) {
+                let files = chat.files
+                (chat.draft, chat.files) = ("", [])
+                // It couldn't start, and the window says why: the words stay.
+                if askBeside(asked.maker, MessageFiles.join(asked.words, files: MessageFiles.paths(files)), from: id) == nil { (chat.draft, chat.files) = (words, files) }
+                return
+            }
+        }
+        if chat.files.isEmpty, Self.isCommand(words), maker(of: id) == .claude, chat.next == nil { runWritten(words, in: id); return }
         let comments = chat.comments.isEmpty ? nil : LineComment.message(chat.comments, in: folder(of: id)?.path)
         let message = MessageFiles.join([words, comments ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n"), files: MessageFiles.paths(chat.files))
         // The first message takes the box from the middle of the page to its foot.
@@ -105,31 +140,13 @@ extension AppModel {
     /// Runs a command written in the box; one that can't run yet goes back in it.
     func runWritten(_ command: String, in id: UUID) {
         let chat = chat(id)
+        if maker(of: id) != .claude {
+            chat.draft = ""
+            sendMessage(command, to: id)
+            return
+        }
         chat.draft = ""
         if !sendCommand(command, to: id), chat.draft.isEmpty { chat.draft = command }
-    }
-}
-
-/// The model. Its family is chosen here; the rest is on Claude Code's own screen.
-private struct ModelMenu: View {
-    let name: String
-    /// Settings says which model new conversations begin with, so one chosen here is for this one.
-    let settled: Bool
-    let run: (String) -> Void
-
-    var body: some View {
-        Menu {
-            ForEach(ClaudeFamily.all) { family in
-                Toggle(isOn: Binding(get: { name.localizedCaseInsensitiveContains(family.name) }, set: { _ in run("/model \(family.id)") })) {
-                    Text(family.name)
-                    Text(family.what)
-                }
-            }
-            Divider()
-            Button("More models…") { run("/model") }
-            Text(settled ? "New ones start as Settings says" : "New sessions start with it too")
-        } label: { Text(name).lineLimit(1) }
-        .modifier(QuietMenu()).help("The model. Choose another.").accessibilityLabel("Model: \(name)")
     }
 }
 
@@ -251,6 +268,6 @@ private extension ChatStore {
         let read = entries.compactMap { entry -> String? in
             if case .message(let item) = entry, case .user(let text, _) = item.body, !text.isEmpty { return text } else { return nil }
         }
-        return read + pending.map(\.text)
+        return (read + pending.map(\.text)).filter { LeadWords.read($0) == nil }
     }
 }

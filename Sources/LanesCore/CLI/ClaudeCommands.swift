@@ -46,6 +46,12 @@ public enum ClaudeCommands {
         public var settingsJSON: String?
         /// A file for `--mcp-config`.
         public var mcpConfigFile: String?
+        /// A file for `--append-system-prompt-file`: a project's brief.
+        public var briefFile: String?
+        /// Tools it may use without asking (`--allowedTools`), beside what the person's settings allow.
+        public var allowedTools: [String] = []
+        /// It may look and answer, and change nothing (`--tools`, `--disallowedTools`).
+        public var onlyLooks = false
         /// The name of a separate copy of the project for this session (`--worktree`).
         public var worktree: String?
         /// What was chosen for this session alone, before its first message.
@@ -88,6 +94,11 @@ public enum ClaudeCommands {
         if let settings = options.settingsJSON { args += ["--settings", settings] }
         // `--mcp-config` takes several values, so another flag must follow it.
         if let mcp = options.mcpConfigFile { args += ["--mcp-config", mcp] }
+        // In one value: some lists of several stop the launch (Claude Code 2.1.333).
+        if !options.allowedTools.isEmpty { args += ["--allowedTools", options.allowedTools.joined(separator: ",")] }
+        // Not plan mode: a command it runs while planning can change files (documented). Without the tools, nothing can.
+        if options.onlyLooks { args += ["--tools", "Read,Glob,Grep,WebSearch,WebFetch,AskUserQuestion", "--disallowedTools", "mcp__*"] }
+        if let brief = options.briefFile { args += ["--append-system-prompt-file", brief] }
         if let worktree = options.worktree { args += ["--worktree", worktree] }
         args += options.choices.arguments
         if options.chrome { args.append("--chrome") }

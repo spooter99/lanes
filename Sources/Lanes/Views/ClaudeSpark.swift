@@ -126,14 +126,16 @@ final class SparkView: NSView {
 struct ShimmerText: View {
     let text: String
     var size: CGFloat = 13
+    /// Another agent's words have its own colour: clay is Claude's.
+    var tint = Theme.accent
     @Environment(\.self) private var environment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if reduceMotion {
-            Text(text).font(.system(size: size, weight: .medium)).foregroundStyle(Theme.accent).lineLimit(1)
+            Text(text).font(.system(size: size, weight: .medium)).foregroundStyle(tint).lineLimit(1)
         } else {
-            Shimmer(text: text, size: size, color: NSColor(Theme.accent.resolve(in: environment)), light: NSColor(Theme.ink.resolve(in: environment))).fixedSize()
+            Shimmer(text: text, size: size, color: NSColor(tint.resolve(in: environment)), light: NSColor(Theme.ink.resolve(in: environment))).fixedSize()
                 .accessibilityElement().accessibilityLabel(text)
         }
     }

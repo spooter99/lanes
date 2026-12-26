@@ -16,6 +16,10 @@ enum Page: Hashable {
     case remote
     /// Every saved conversation, of one account or all.
     case history(UUID?)
+    /// Every project.
+    case projects
+    /// One project whose conversation hasn't begun, or that has none.
+    case project(UUID)
 }
 
 /// How a conversation is doing, for the sidebar and the pane headers.
@@ -54,7 +58,20 @@ final class AppModel {
     let paths: AppPaths
     @ObservationIgnored private let store: AccountStore
     @ObservationIgnored private let registry: SessionRegistry
+    /// The conversations other makers' agents have a part in.
+    @ObservationIgnored private let sharedRegistry: SessionRegistry
     @ObservationIgnored private let copies: SafetyCopies
+    /// The makers beside Claude, and what's open with them.
+    let crew = Crew()
+    /// Tasks given to several agents at once.
+    let together = Together()
+    /// The person's projects; nil when their file can't be read, and then nothing is saved over it.
+    var projects: [LanesProject]?
+    /// What goes on between a project's conversation and its chats.
+    let leadDesk = LeadDesk()
+    @ObservationIgnored let projectStore: ProjectStore
+    /// What a Lanes from before the other makers would leave out of the lists it shares with this one.
+    @ObservationIgnored private var keepsake: Keepsake
 
     private(set) var state: LanesState
     var loadError: String?
@@ -121,10 +138,12 @@ final class AppModel {
     var renaming: UUID?
     /// Conversations that finished while nobody was looking at them.
     private(set) var unseen: Set<UUID> = []
-    @ObservationIgnored private var lastProgramState: [UUID: String] = [:]
+    @ObservationIgnored private(set) var lastProgramState: [UUID: String] = [:]
     @ObservationIgnored private var waitingSince: [UUID: Date] = [:]
     /// How long each has been at what it was last asked.
     @ObservationIgnored private var workTimes: [UUID: WorkTime] = [:]
+    /// What a conversation is about until its agent has given it a name: its first message.
+    var firstWords: [UUID: String] = [:]
     /// Claude Code's own line about what it finished, for each session.
     private(set) var outcomes: [UUID: String] = [:]
     var sidebarShown = true
@@ -134,6 +153,8 @@ final class AppModel {
     var settingsPart: SettingsPart? { didSet { if settingsPart == nil { markSeen() } } }
     /// The account whose settings show, at `.accounts`.
     var settingsAccount: UUID?
+    /// A setting to go to once Settings shows.
+    var settingsGoTo: Setting?
     /// Counts ⌘F in Settings: each puts the cursor in its search.
     var settingsFinds = 0
     var paletteText = ""
@@ -183,6 +204,7 @@ final class AppModel {
     /// A saved file Lanes couldn't use and must not write over (see `init`).
     @ObservationIgnored private var accountsReadOnly = false
     @ObservationIgnored private var sessionsReadOnly = false
+    @ObservationIgnored private var sharedReadOnly = false
     /// Each background session's `claude attach` tab (record id → terminal id), so Resume reuses it.
     @ObservationIgnored private var attachTerminals: [UUID: UUID] = [:]
     /// Sessions started from Claude Code's list of earlier conversations, in this run of Lanes.
@@ -211,19 +233,29 @@ final class AppModel {
         self.paths = paths
         let firstPreview = paths.copyAccountsForPreview()
         copies = SafetyCopies(folder: paths.copiesDirectory)
-        drafts = DraftKeeper(file: paths.draftsFile)
+        drafts = DraftKeeper(file: paths.draftsFile, others: paths.otherDraftsFile)
+        keepsake = Keepsake.load(paths.keepsakeFile)
         store = AccountStore(file: paths.accountsFile, copies: copies)
         registry = SessionRegistry(file: paths.sessionsFile, copies: copies)
+        sharedRegistry = SessionRegistry(file: paths.sharedSessionsFile, copies: copies)
+        projectStore = ProjectStore(root: paths.projectsDirectory)
         // A file Lanes can't read is moved aside, never deleted. One it must keep (from a
         // newer Lanes, or one it couldn't move) makes Lanes stop saving over it.
         var problems: [String] = []
         let accounts = store.loadOrSetAside()
         state = accounts.state
+        keepsake.complete(&state.preferences)
         accountsReadOnly = accounts.readOnly
         if let problem = accounts.problem { problems.append(problem) }
         let sessions = registry.loadOrSetAside()
-        records = sessions.records
+        records = keepsake.complete(sessions.records)
         sessionsReadOnly = sessions.readOnly
+        let shared = sharedRegistry.loadOrSetAside()
+        // One that has just changed hands can be in both, if Lanes ended between saving them.
+        let known = Set(shared.records.map(\.id))
+        records = records.filter { !known.contains($0.id) } + shared.records
+        sharedReadOnly = shared.readOnly
+        if shared.readOnly || shared.setAside != nil { problems.append("Lanes couldn't read its list of the conversations with other agents" + (shared.setAside.map { "; the file is kept as \($0.lastPathComponent)." } ?? ", so it won't change it until the file is fixed.")) }
         if sessions.fromNewerLanes {
             problems.append("Your conversations were saved by a newer Lanes. Update Lanes to see them. Until then, it won't change that list.")
         } else if let copy = sessions.restoredFrom {
@@ -233,22 +265,26 @@ final class AppModel {
         } else if sessions.readOnly {
             problems.append("Lanes couldn't read its saved sessions or move the file aside, so it won't save sessions until the file is fixed.")
         }
+        projects = projectStore.load()
+        if projects == nil { problems.append("Lanes couldn't read your projects, so it won't change them until projects.json is fixed.") }
         sharingStates = Self.loadSharingStates(paths.sharingStateFile,
                                                currentSource: state.preferences.shareSource(home: paths.home))
         try? AppPaths.ensurePrivateDirectory(paths.statusDirectory)
         try? AppPaths.ensurePrivateDirectory(paths.liveDirectory)
+        together.open(paths.togetherFile)
         loadError = problems.isEmpty ? nil : problems.joined(separator: " ")
         banner = loadError
         if firstPreview, banner == nil {
             banner = "This is a preview of the next Lanes. Your accounts are here, its list of conversations is its own, and the Lanes you use isn't touched."
         }
+        drafts.isApart = { [weak self] id in self?.record(id).map { $0.isShared || !$0.hasClaude } ?? true }
         // Before anything is saved, so the first copy is the list as it was.
         saveCopies()
         loadSchedules()
     }
 
     private func saveCopies() {
-        copies.save([paths.accountsFile, paths.sessionsFile, paths.sharingStateFile, paths.schedulesFile])
+        copies.save([paths.accountsFile, paths.sessionsFile, paths.sharedSessionsFile, projectStore.file, paths.sharingStateFile, paths.schedulesFile, paths.togetherFile])
     }
 
     func transcriptPath(_ conversation: String) -> URL? { transcriptPaths[conversation] }
@@ -272,6 +308,7 @@ final class AppModel {
     }
 
     func displayName(_ id: UUID?) -> String {
+        if let maker = id.flatMap(Maker.init(lane:)) { return maker.name }
         guard let id, let account = account(id) else { return "" }
         return displayName(account)
     }
@@ -303,11 +340,15 @@ final class AppModel {
         Notifier.shared.onOpen = { [weak self] id in self?.openFromNotification(id) }
         await readShellSettings()
         await locateClaude()
+        Task { await findMakers() }
+        mendProjects()
         reconnectKept()
+        Task { await takeBackLeft() }
+        openLeadDesk()
         cleanLiveFiles()
 
         // Sessions that were running when Lanes quit (and aren't running now).
-        resumable = records.filter { $0.running && terminals[$0.id]?.isRunning != true && account($0.accountId) != nil }
+        resumable = records.filter { $0.maker == .claude && $0.running && terminals[$0.id]?.isRunning != true && account($0.accountId) != nil }
         if !resumable.isEmpty {
             if preferences.resumeSessionsOnLaunch {
                 // A conversation may be open in Terminal or the Claude app by now: ask Claude Code
@@ -434,6 +475,7 @@ final class AppModel {
             banner = "This change won't be kept: Lanes isn't saving its accounts. " + (loadError ?? "")
             return
         }
+        keep { $0.keep(state.preferences) }
         do {
             try store.save(state)
         } catch {
@@ -441,15 +483,45 @@ final class AppModel {
         }
     }
 
+    /// What's in the two files: most changes are to one of them, and each is written whole.
+    @ObservationIgnored private var savedRecords: (claudes: [SessionRecord]?, shared: [SessionRecord]?)
+
     private func saveRecords() {
-        guard !sessionsReadOnly else { return }
-        drafts.keepOnly(records.map(\.id))
+        // Only while every list could be read: what belongs to a conversation Lanes can't see now isn't nobody's.
+        if loadError == nil {
+            // A project's first page has a box of its own.
+            drafts.keepOnly(records.map(\.id) + (projects ?? []).map(\.id))
+            together.keepOnly(Set(records.map(\.id)))
+        }
+        // A Lanes from before other makers would read theirs as Claude's: they have a file of their own. While that one
+        // can't be written, they're in the other rather than nowhere.
+        let shared = sharedReadOnly ? [] : records.filter { $0.isShared || !$0.hasClaude }, apart = Set(shared.map(\.id)), claudes = records.filter { !apart.contains($0.id) }
         do {
-            try registry.save(records)
+            // First, so one that changes hands is never in neither.
+            if !sharedReadOnly, savedRecords.shared != shared, !shared.isEmpty || FileManager.default.fileExists(atPath: paths.sharedSessionsFile.path) {
+                try sharedRegistry.save(shared)
+                savedRecords.shared = shared
+            }
+            if !sessionsReadOnly, savedRecords.claudes != claudes {
+                keep { $0.keep(claudes) }
+                try registry.save(claudes)
+                savedRecords.claudes = claudes
+            }
         } catch {
+            savedRecords = (nil, nil)
             banner = "Lanes couldn't save its sessions: \(error.localizedDescription)"
         }
     }
+
+    /// Written before the list it's about, and only when it changed.
+    func keep(_ change: (inout Keepsake) -> Void) {
+        let before = keepsake
+        change(&keepsake)
+        guard keepsake != before else { return }
+        do { try keepsake.save(to: paths.keepsakeFile) } catch { log.error("What an older Lanes leaves out couldn't be saved: \(error.localizedDescription)") }
+    }
+
+    func complete(_ schedules: [Schedule]) -> [Schedule] { keepsake.complete(schedules) }
 
     private static func loadSharingStates(_ file: URL, currentSource: ConfigFolder) -> [UUID: SharingState] {
         guard let data = try? Data(contentsOf: file),
@@ -559,6 +631,8 @@ final class AppModel {
         let name = displayName(account)
         // Wait for Claude Code to exit, so it can't recreate the folder.
         await stopAndWait(terminals.values.filter { $0.accountId == account.id })
+        // Another agent can be at work in one of its conversations.
+        for session in crew.open where record(session.id)?.accountId == account.id { await session.close() }
         if signOutAndTrash {
             // Check again right before: a session may have started since the dialog opened.
             await refreshSessions(account.id)
@@ -581,7 +655,7 @@ final class AppModel {
                 banner = "Claude Code isn't installed, so Lanes couldn't sign \(name) out and kept its folder. It was removed from Lanes only."
             }
         }
-        for record in records where record.accountId == account.id { removeSessionFiles(record.id); chats[record.id] = nil }
+        for record in records where record.accountId == account.id { removeSessionFiles(record.id); chats[record.id] = nil; forgetSharedChat(record.id) }
         // Close its panes first, while its records still say which they are: a conversation
         // that hasn't run since Lanes opened has a record but no terminal.
         selectedSessions.removeAll { id in terminals[id]?.accountId == account.id
@@ -651,11 +725,12 @@ final class AppModel {
     func startStatusLoop() {
         loopTask?.cancel()
         foregroundTask?.cancel()
-        // Each second: is Claude Code running in one of Lanes' terminals?
+        // Each second: is Claude Code running in one of Lanes' terminals? (Less often with none, or out of sight.)
         foregroundTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.refreshForegroundJobs()
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                let matters = NSApp.isSeen && self?.terminals.values.contains { $0.kind == .terminal && $0.isRunning } == true
+                try? await Task.sleep(nanoseconds: matters ? 1_000_000_000 : 3_000_000_000)
             }
         }
         loopTask = Task { [weak self] in
@@ -665,17 +740,20 @@ final class AppModel {
                 self.checkSoon = false
                 for id in self.state.accounts.map(\.id) {
                     // A check that failed is made again soon: the Mac may only have been busy.
-                    if Self.isOld(self.statuses[id]?.authCheckedAt, self.statuses[id]?.authError == nil ? 900 : 45) { await self.refreshAuth(id) }
-                    if everyone || self.looksOften(id) || Self.isOld(self.statuses[id]?.agentsCheckedAt, 18) { await self.refreshSessions(id) }
+                    if Self.isOld(self.statuses[id]?.authCheckedAt, self.statuses[id]?.authError != nil ? 45 : NSApp.isSeen ? 900 : 7_200) { await self.refreshAuth(id) }
+                    if everyone || Self.isOld(self.statuses[id]?.agentsCheckedAt, self.asksAgain(id, isSeen: NSApp.isSeen)) { await self.refreshSessions(id) }
                 }
-                self.readReportFiles()
-                self.refreshTitles()
+                // What isn't running hardly changes: a look at all of it once a minute, and on coming back.
+                let all = everyone || Self.isOld(self.allReadAt, 60)
+                if all { self.allReadAt = Date() }
+                self.readReportFiles(runningOnly: !all)
+                self.refreshTitles(all: all)
                 self.cleanSessionFiles()
                 if Self.isOld(self.extensionsCheckedAt, 120) {
                     self.extensionsCheckedAt = Date()
                     self.refreshExtensionInstalls()
                 }
-                if Self.isOld(self.claudeCheckedAt, 600) { await self.locateClaude(quietly: true) }
+                if Self.isOld(self.claudeCheckedAt, NSApp.isSeen ? 600 : 3_600) { await self.locateClaude(quietly: true) }
                 // Lanes began to quit while Claude Code was being asked: nothing may start now.
                 guard !Task.isCancelled else { return }
                 if !self.shellFingerprint.isEmpty, self.shellFingerprint != ShellStartupFiles.fingerprint(home: self.paths.home) {
@@ -683,13 +761,13 @@ final class AppModel {
                 }
                 if Self.isOld(self.historyCheckedAt, 60) { self.readHistory() }
                 self.sleepQuietConversations()
+                self.restMakers()
                 self.runSchedules()
                 self.retryWaitingSharing()
                 self.updatePower()
                 self.saveCopies()
                 for chat in self.chats.values { chat.rest() }
-                // Each round starts Claude Code once per account, so it's slower while Lanes is in
-                // the background (still often enough for `SessionGuard`), and at once on coming back.
+                // Slower while Lanes is in the background, and at once on coming back.
                 for second in 1...(NSApp.isActive ? 6 : 20) where !self.checkSoon && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                     if second % 2 == 0 { self.readReportFiles(runningOnly: true); }
@@ -698,11 +776,30 @@ final class AppModel {
         }
     }
 
-    /// Whether what runs in the account can change what's on screen now, or something waits for it: then it's
-    /// asked about in every round. The others less often (never past `SessionGuard.maxCheckAge`): each
-    /// question starts Claude Code once, which is most of what Lanes costs the Mac.
+    /// When everything in the list was last looked at, not only what runs.
+    @ObservationIgnored private var allReadAt: Date?
+    /// When something last happened in an account: a conversation began, ended or went on.
+    @ObservationIgnored private var stirredAt: [UUID: Date] = [:]
+
+    /// How old an answer about what runs in an account gets before Claude Code is asked again. Each question starts it
+    /// once, which is most of what Lanes costs the Mac: so it's asked often only while the answer can change what's on
+    /// screen, and hardly while nobody sees Lanes. Whatever acts on the answer asks again first when it's older than
+    /// `SessionGuard.maxCheckAge`.
+    func asksAgain(_ id: UUID, isSeen: Bool, now: Date = Date()) -> TimeInterval {
+        // Something waits until nothing runs there.
+        if sharingWaiting.contains(id) { return isSeen ? 18 : 60 }
+        let stirred = stirredAt[id] ?? .distantPast
+        guard isSeen, looksOften(id) || settingsPart != nil else {
+            // Something went on there since, like another conversation begun in the same place from the person's phone.
+            let isBehind = stirred > status(id).agentsCheckedAt ?? .distantPast
+            return isSeen ? (isBehind ? 18 : 60) : (isBehind ? 60 : 240)
+        }
+        return now.timeIntervalSince(stirred) < 20 ? 5 : 15
+    }
+
+    /// Whether what runs in the account can change what's on screen now.
     func looksOften(_ id: UUID) -> Bool {
-        if page == .account(id) || sharingWaiting.contains(id) || resumable.contains(where: { $0.accountId == id }) { return true }
+        if page == .account(id) || resumable.contains(where: { $0.accountId == id }) { return true }
         return records.contains { $0.accountId == id && (selectedSessions.contains($0.id) || poppedOut.contains($0.id) || pickedRecords.contains($0.id)) }
     }
 
@@ -955,9 +1052,9 @@ final class AppModel {
         if let data = try? encoder.encode(out) { try? PrivateFile.write(data, to: paths.usageFile) }
     }
 
-    private func updatePower() {
-        let running = terminals.values.contains { $0.isRunning }
-        let working = terminals.values.contains { $0.kind == .claude && $0.programStatus?.state == "working" }
+    func updatePower() {
+        let running = terminals.values.contains { $0.isRunning } || !crew.open.isEmpty
+        let working = terminals.values.contains { $0.kind == .claude && $0.programStatus?.state == "working" } || crew.open.contains { $0.state == .working }
         PowerManager.shared.update(sessionsRunning: running, keepAwake: preferences.keepAwake, anyWorking: working)
     }
 
@@ -1026,8 +1123,9 @@ final class AppModel {
     /// account's earlier conversations in the folder, and the person picks one to continue.
     @discardableResult
     func startSession(accountId: UUID, folder: URL, name: String? = nil, remoteControl: Bool? = nil,
-                      earlier: Bool = false, message: String? = nil, ownCopy: Bool = false, copyFrom: Worktree.Base? = nil,
-                      choices: StartChoices = StartChoices()) -> TerminalSession? {
+                      earlier: Bool = false, message: String? = nil, ownCopy: Bool = false, copyNamed: String? = nil, copyFrom: Worktree.Base? = nil,
+                      choices: StartChoices = StartChoices(), project: UUID? = nil, leads: Bool = false, together: UUID? = nil, beside: UUID? = nil, onlyLooks: Bool = false,
+                      id: UUID = UUID(), copying run: TogetherRun? = nil, waits: Bool = false) -> TerminalSession? {
         guard account(accountId) != nil else { return nil }
         guard claudePath != nil else {
             banner = "Claude Code isn't installed yet. Lanes shows how to install it on its first page."
@@ -1036,24 +1134,38 @@ final class AppModel {
         let conversation = UUID()
         // Without a name from the person, Claude Code names the conversation (its terminal title).
         let chosen = name.map(ClaudeCommands.cleanSessionName).flatMap { $0.isEmpty ? nil : $0 }
-        var record = SessionRecord(accountId: accountId, name: ClaudeCommands.cleanSessionName(folder.folderName),
+        var record = SessionRecord(id: id, accountId: accountId, name: ClaudeCommands.cleanSessionName(folder.folderName),
                                    folder: folder.path,
                                    conversationId: earlier ? "" : conversation.uuidString.lowercased(),
                                    remoteControl: remoteControl ?? startsRemote(accountId),
                                    browserControl: account(accountId)?.browserControl ?? false)
         record.customTitle = chosen
+        (record.project, record.leads, record.together, record.beside, record.onlyLooks) = (project, leads, run?.id ?? together, beside, onlyLooks)
+        // A project's agent can say how freely it acts: that holds too when it only begins once Lanes was opened again.
+        if project != nil { record.mode = choices.mode?.flag }
         records.append(record)
         saveRecords()
+        if let run { self.together.add(run) }
         // The first message waits until Claude Code is ready for it.
         if let message = message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
             let chat = chat(record.id)
             chat.sent(message)
             chat.outbox = [message]
+            drafts.save()
+            remember(message, asFirstOf: record.id)
         }
-        let copy = ownCopy ? Worktree.name(for: message ?? chosen ?? folder.folderName, id: conversation) : nil
+        let copy = ownCopy ? copyNamed ?? Worktree.name(for: message.map(LeadWords.words) ?? chosen ?? folder.folderName, id: conversation) : nil
+        if waits, let project {
+            updateRecord(id) { $0.running = false }
+            leadDesk.lineUp(id, project: project) { [weak self] in
+                guard let self, let record = self.record(id), launch(record, start: .new(conversationId: conversation), worktree: copy, copyFrom: copyFrom, choices: choices) == nil else { return }
+                takeBackUnsent(id)
+            }
+            return nil
+        }
         let session = launch(record, start: earlier ? .pick : .new(conversationId: conversation), worktree: copy, copyFrom: copyFrom, choices: choices)
         // It couldn't start (its folder is gone), and the window says why: there's nothing to keep in the list.
-        if session == nil { forget(record.id) }
+        if session == nil, !isMakingCopy(record.id) { forget(record.id) }
         return session
     }
 
@@ -1061,7 +1173,7 @@ final class AppModel {
     /// it is, running or not.
     @discardableResult
     func branchOff(_ id: UUID) -> TerminalSession? {
-        guard let original = records.first(where: { $0.id == id }), original.kind == .claude, original.hasConversation else { return nil }
+        guard let original = records.first(where: { $0.id == id }), original.kind == .claude, !original.isShared, original.hasConversation else { return nil }
         guard claudePath != nil else {
             banner = "Claude Code isn't installed yet. Lanes shows how to install it on its first page."
             return nil
@@ -1073,7 +1185,7 @@ final class AppModel {
         // A branch of a branch nobody wrote in is one of the conversation they both came from.
         let own = account(original.accountId).map { ClaudeSessionFiles.hasTranscript(configFolder: $0.folder.url(home: paths.home), conversationId: original.conversationId) } ?? false
         let from = own ? original.conversationId : original.branchOf ?? original.conversationId
-        record.branchOf = from
+        (record.branchOf, record.onlyLooks) = (from, original.onlyLooks)
         records.append(record)
         saveRecords()
         return launch(record, start: .branch(of: from, conversationId: conversation))
@@ -1150,6 +1262,7 @@ final class AppModel {
     /// True when the pane is a Claude session now: Lanes started Claude Code there, or the
     /// person did in its terminal. A stopped conversation counts too.
     func showsClaude(_ id: UUID) -> Bool {
+        guard maker(of: id) == .claude else { return false }
         if let session = terminals[id], session.isRunning {
             return session.kind == .claude || (session.kind == .terminal && claudeInside.contains(id))
         }
@@ -1166,7 +1279,7 @@ final class AppModel {
     /// by the account's last `claude agents` answer. Resuming it in Lanes too would make two
     /// copies, which can overwrite each other's work. Never for a terminal: it has no conversation.
     func openElsewhere(_ record: SessionRecord) -> Bool {
-        guard record.kind == .claude, terminals[record.id]?.isRunning != true else { return false }
+        guard record.kind == .claude, record.maker == .claude, terminals[record.id]?.isRunning != true else { return false }
         return !SessionGuard.holding(conversation: record.conversationId,
                                      in: externalSessions(record.accountId)).isEmpty
     }
@@ -1239,6 +1352,11 @@ final class AppModel {
     @discardableResult
     func resume(_ record: SessionRecord) -> TerminalSession? {
         resumable.removeAll { $0.id == record.id }
+        // Changing hands: whoever gets it is started there.
+        guard !crew.handing.contains(record.id) else { return nil }
+        if record.maker != .claude { openMaker(record.id); return nil }
+        // It never began: Lanes was closed while it waited for its turn, or for its copy.
+        if together.run(of: record.id)?.needsCopy(record.id) == true { startFresh(record.id); return nil }
         if record.kind == .terminal { return launchTerminal(record) }
         // The shell that followed Claude Code there closes first; the conversation then
         // continues in the same pane.
@@ -1255,6 +1373,9 @@ final class AppModel {
         }
         // Nothing picked from Claude Code's list yet: show the list again.
         guard !nothingPicked(record) else { return launch(record, start: .pick) }
+        // Claude Code has no file of it: it ended before anything was said (Lanes may have only just opened and not know
+        // that yet), or Claude took it over from another agent. There's nothing to resume.
+        if record.isShared || record.autoTitle == nil, let own = UUID(uuidString: record.conversationId), !hasSaved(record) { return launch(record, start: .new(conversationId: own)) }
         resumeAttempt[record.id] = Date()
         return launch(record, start: .resume(conversationId: record.conversationId))
     }
@@ -1263,7 +1384,7 @@ final class AppModel {
     /// yet, or only the id Claude Code reports while the list is open, which has no transcript.
     /// Never for a terminal, which has no conversation to pick.
     private func nothingPicked(_ record: SessionRecord) -> Bool {
-        guard record.kind == .claude else { return false }
+        guard record.kind == .claude, !record.isShared else { return false }
         guard record.hasConversation else { return true }
         guard pickedRecords.contains(record.id), let account = account(record.accountId) else { return false }
         return !ClaudeSessionFiles.hasTranscript(configFolder: account.folder.url(home: paths.home),
@@ -1286,7 +1407,24 @@ final class AppModel {
             openBackground(record.id)
             return nil
         }
-        let folder = URL(fileURLWithPath: record.folder, isDirectory: true)
+        if let gone = copyGone(record.id) {
+            banner = gone
+            updateRecord(record.id) { $0.running = false }
+            return nil
+        }
+        var folder = URL(fileURLWithPath: record.folder, isDirectory: true), choices = choices
+        // As it was first asked for: a chat of a project's agent is no freer for having waited.
+        if case .new = start, record.maker == .claude { choices.mode = choices.mode ?? record.mode.flatMap(PermissionMode.from(flag:)) }
+        if case .new = start, worktree == nil {
+            if startsWithCopy(record.id, { [weak self] way in
+                guard let self, let record = self.record(record.id) else { return false }
+                var choices = choices
+                choices.mode = choices.mode ?? way.mode.flatMap(PermissionMode.from(flag:))
+                return launch(record, start: start, worktree: way.claudes, copyFrom: way.base, choices: choices) != nil
+            }) { return nil }
+            // Begun again, it's still in its copy. (One that's picked up goes back there by itself.)
+            folder = ownCopy(of: record.id) ?? folder
+        }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
             banner = "The folder \(paths.displayPath(folder)) isn't there any more, so “\(title(of: record.id))” can't start. Right-click it in the sidebar to remove it from Lanes."
@@ -1330,11 +1468,22 @@ final class AppModel {
             extra["LANES_LIVE_DIR"] = paths.liveDirectory.path
             extra["LANES_SESSION_KEY"] = record.id.uuidString
         }
+        let project = projectStart(record)
+        if let project { settings["permissions"] = ProjectAccess.permissions(settings["permissions"] as? [String: Any] ?? [:], own: project.own, folders: project.folders) }
         let settingsJSON = (try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes]))
             .flatMap { String(data: $0, encoding: .utf8) }
-        let args = ClaudeCommands.session(.init(name: record.customTitle, start: start, remoteControl: record.remoteControl,
+        var options = ClaudeCommands.SessionOptions(name: record.customTitle, start: start, remoteControl: record.remoteControl,
                                                 chrome: account.browserControl, settingsJSON: settingsJSON,
-                                                mcpConfigFile: additions.mcpConfigFile?.path, worktree: worktree, choices: choices))
+                                                mcpConfigFile: additions.mcpConfigFile?.path, worktree: worktree, choices: choices)
+        (options.briefFile, options.onlyLooks) = (project?.brief.path, record.onlyLooks)
+        if let project, !project.tools.isEmpty {
+            let file = SharingCoordinator.mcpFile(paths: paths, sessionKey: record.id.uuidString)
+            if (try? MCPConfigBuilder.add(project.tools, to: file)) != nil {
+                options.mcpConfigFile = file.path
+                options.allowedTools = project.tools.flatMap { one in one.allowed.map { "mcp__\(one.name)__\($0)" } }
+            }
+        }
+        let args = ClaudeCommands.session(options)
         let env = launchEnvironment(for: account, extra: extra).envp
 
         let session = TerminalSession(id: record.id, kind: .claude, accountId: account.id, name: record.name,
@@ -1362,10 +1511,40 @@ final class AppModel {
     }
 
     func stop(_ id: UUID) {
-        terminals[id]?.stop()
+        if isMakingCopy(id) { dontBegin(id) }
+        if maker(of: id) != .claude { closeMaker(id) } else { terminals[id]?.stop() }
+    }
+
+    /// Ends Claude Code in a conversation another agent takes over, once it has saved everything. False
+    /// when it doesn't end, or runs where Lanes can't end it.
+    func closeClaude(_ id: UUID) async -> Bool {
+        guard movedToBackground[id] == nil else { return false }
+        guard let session = terminals[id] else { return true }
+        restartAfterExit.remove(id)
+        // One that has only just started can't be told to stop before its process is known.
+        for _ in 0..<60 where session.pid == nil && session.isRunning { try? await Task.sleep(nanoseconds: 50_000_000) }
+        await stopAndWait([session])
+        guard !session.isRunning else { return false }
+        if terminals[id] === session { terminals[id] = nil }
+        return true
+    }
+
+    /// Claude takes a conversation over: with its own thread when it had the conversation before, else with a new one.
+    func openClaude(_ id: UUID, model: String?, effort: String?) -> Bool {
+        let choices = StartChoices(model: model.flatMap(StartChoices.Model.init), effort: effort.flatMap(StartChoices.Effort.init))
+        guard let record = record(id), let conversation = UUID(uuidString: record.conversationId) else { return false }
+        return launch(record, start: hasSaved(record) ? .resume(conversationId: record.conversationId) : .new(conversationId: conversation), choices: choices) != nil || isMakingCopy(id)
     }
 
     func restart(_ id: UUID) {
+        guard !crew.handing.contains(id) else { return }
+        if maker(of: id) != .claude {
+            Task {
+                await crew.sessions[id]?.close()
+                openMaker(id)
+            }
+            return
+        }
         guard let session = terminals[id] else {
             if let record = records.first(where: { $0.id == id }) { resume(record) }
             return
@@ -1379,13 +1558,19 @@ final class AppModel {
     }
 
     /// Something was written to it while it was stopping: it's picked up again once it has ended.
-    func continueAfterExit(_ id: UUID) { restartAfterExit.insert(id) }
+    func continueAfterExit(_ id: UUID) { if !crew.handing.contains(id) { restartAfterExit.insert(id) } }
 
     /// Forgets a stopped session (its conversation stays in Claude Code's history).
     func forget(_ id: UUID) {
-        if let session = terminals[id], session.isRunning { return }
+        if isRunning(id) || crew.handing.contains(id) || isMakingCopy(id) { return }
+        together.titles[id] = title(of: id)
+        if let project = record(id)?.project {
+            _ = leadDesk.leaveLine(id)
+            leadDesk.change(project, at: place(of: project)) { $0.forget(id) }
+        }
         terminals[id] = nil
         chats[id] = nil
+        forgetSharedChat(id)
         selectedSessions.removeAll { $0 == id }
         unseen.remove(id)
         records.removeAll { $0.id == id }
@@ -1397,9 +1582,16 @@ final class AppModel {
 
     }
 
-    private func updateRecord(_ id: UUID, saves: Bool = true, _ change: (inout SessionRecord) -> Void) {
+    func addRecord(_ record: SessionRecord) {
+        records.append(record)
+        saveRecords()
+    }
+
+    func updateRecord(_ id: UUID, saves: Bool = true, _ change: (inout SessionRecord) -> Void) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let before = records[index]
         change(&records[index])
+        guard records[index] != before else { return }
         terminals[id]?.record = records[index]
         if saves { saveRecords() }
     }
@@ -1414,9 +1606,14 @@ final class AppModel {
     }
 
     private func handleExit(_ session: TerminalSession, code: Int32?) {
+        defer {
+            togetherNews(session.id)
+            if session.kind == .claude { noticed(session.id, !session.stoppedByLanes && (code ?? 1) != 0 ? .failed("Claude Code quit.") : nil) }
+        }
         switch session.kind {
         case .claude:
             endedAt[session.id] = Date()
+            stirredAt[session.accountId] = Date()
             if let pid = session.pid { endedPids[pid] = (session.accountId, Date()) }
             try? FileManager.default.removeItem(at: liveFile(session.id))
             // Lanes' copy is closed, so there's no second copy any more. (The status loop
@@ -1424,6 +1621,7 @@ final class AppModel {
             sharedConversations.remove(session.id)
             if !isQuitting {
                 updateRecord(session.id) { $0.running = false }
+                takingBack[session.id] = Task { await takeBackUnheard(session.id); takingBack[session.id] = nil }
             }
             if restartAfterExit.remove(session.id) != nil, !isQuitting, let record = records.first(where: { $0.id == session.id }) {
                 resume(record)
@@ -1529,12 +1727,16 @@ final class AppModel {
     }
 
     private func handleStatusChange(_ session: TerminalSession) {
+        stirredAt[session.accountId] = Date()
+        chats[session.id]?.lookAgain()
         updatePower()
+        togetherNews(session.id)
         // Finished while nobody was looking: the sidebar marks it until it's opened.
         let state = session.programStatus?.state
         let previous = lastProgramState.updateValue(state ?? "", forKey: session.id)
         if state == "working" { outcomes[session.id] = nil }
         if state == "done", let message = session.programStatus?.message, !message.isEmpty { outcomes[session.id] = message }
+        if session.kind == .claude, state == "done" || state == "idle" { letGoOfHeard(session.id) }
         if state == "blocked" { if previous != "blocked" { waitingSince[session.id] = Date() } } else { waitingSince[session.id] = nil }
         // Claude Code in a terminal reports the same way (a shell never does).
         let claude = session.kind == .claude || session.kind == .terminal
@@ -1544,6 +1746,7 @@ final class AppModel {
         let worked = workTimes[session.id, default: WorkTime()].update(state)
         if claude, state == "done", let worked, worked > worthSaying { notifyFinished(session) }
         flushOutbox(session.id)
+        noticed(session.id)
         guard claude, preferences.notifyWaiting, let status = session.programStatus, status.state == "blocked",
               !isFrontmost(session.id) else { return }
         let what: String
@@ -1558,11 +1761,12 @@ final class AppModel {
 
     /// Reads the names Claude Code saved for Lanes' conversations (its `/resume` list shows the
     /// same ones), in the background and only what was added since the last read.
-    private func refreshTitles() {
+    func refreshTitles(all: Bool = true) {
         guard !readingTitles else { return }
-        for record in records where orderDates[record.id] == nil { orderDates[record.id] = lastActive(record) }
+        let new = records.filter { orderDates[$0.id] == nil }
+        if !new.isEmpty { orderDates.merge(new.map { ($0.id, lastActive($0)) }) { $1 } }
         let jobs: [(UUID, String, URL, String, TranscriptTitles, URL?)] = records.compactMap { record in
-            guard record.hasConversation, let account = account(record.accountId) else { return nil }
+            guard record.hasConversation, all || terminals[record.id] != nil || selectedSessions.contains(record.id) || transcriptTitles[record.conversationId] == nil, let account = account(record.accountId) else { return nil }
             return (record.id, record.conversationId, account.folder.url(home: paths.home), record.name,
                     transcriptTitles[record.conversationId] ?? TranscriptTitles(), transcriptPaths[record.conversationId])
         }
@@ -1578,7 +1782,7 @@ final class AppModel {
                 let saved = (try? path.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 results.append((id, conversation, path, previous.updated(from: path), defaultName, saved))
             }
-            await self?.applyTitles(results, missing: missing)
+            await self?.applyTitles(results, missing: missing, asked: Set(jobs.map(\.0)))
         }
     }
 
@@ -1711,9 +1915,9 @@ final class AppModel {
         Browsers.showProfile(profile)
     }
 
-    private func applyTitles(_ results: [(UUID, String, URL, TranscriptTitles, String, Date?)], missing: Set<UUID>) {
+    private func applyTitles(_ results: [(UUID, String, URL, TranscriptTitles, String, Date?)], missing: Set<UUID>, asked: Set<UUID>) {
         readingTitles = false
-        let gone = missing.filter { terminals[$0]?.isRunning != true }
+        let gone = unsaved.subtracting(asked).union(missing.filter { terminals[$0]?.isRunning != true })
         if unsaved != gone { unsaved = gone }
         // Saved once: just after an update, a hundred names can be new.
         var renamed = false
@@ -1732,7 +1936,10 @@ final class AppModel {
             // Read before the record moved on to another conversation: not its name any more.
             guard let record = records.first(where: { $0.id == id }), record.conversationId == conversation else { continue }
             // The folder name an earlier Lanes passed as --name isn't Claude's name for it.
-            let best = titles.best(ignoring: defaultName)
+            // Until it has one, the first thing said is its name, also after Lanes was closed.
+            let best = titles.best(ignoring: defaultName) ?? record.autoTitle ?? firstWords[id]
+            // A chat that changed hands keeps the name it had.
+            if record.isShared, record.autoTitle != nil { continue }
             if record.autoTitle != best { updateRecord(id, saves: false) { $0.autoTitle = best }; renamed = true }
         }
     }
@@ -1743,19 +1950,32 @@ final class AppModel {
     /// (live from its terminal title, or saved), else its folder's.
     func title(of id: UUID) -> String {
         let record = records.first { $0.id == id }
-        if let custom = record?.customTitle, !custom.isEmpty { return custom }
-        if let saved = record?.autoTitle, !saved.isEmpty { return saved }
+        // The conversation where the person talks to a project goes by the project's name.
+        if let project = projectLed(by: id) { return project.name }
+        // An agent can name a conversation after anything it read.
+        if let custom = record?.customTitle, !custom.isEmpty { return Redaction.text(custom) }
+        if let saved = record?.autoTitle, !saved.isEmpty { return Redaction.text(saved) }
         if let session = terminals[id] {
             if session.kind != .claude && record?.kind != .claude { return session.name }
             if let live = SessionTitle.fromTerminalTitle(session.title), live != record?.name { return live }
         }
+        if let first = firstWords[id] { return first }
+        // In a project the folder says nothing: every chat has the same one.
+        if record?.kind == .claude, project(record?.project) != nil { return "New chat" }
         return record?.name ?? terminals[id]?.name ?? "Session"
+    }
+
+    /// The first thing said in a conversation is its name until its agent has a better one.
+    func remember(_ message: String, asFirstOf id: UUID) {
+        guard firstWords[id] == nil, let record = record(id), record.kind == .claude, record.customTitle == nil, record.autoTitle == nil, !Self.isCommand(message),
+              ProjectReport.read(message) == nil, let title = MakerTitle.from(MessageFiles.split(message).text) else { return }
+        firstWords[id] = title
     }
 
     /// When a conversation or terminal was last active: the later of Claude Code's last save of
     /// the conversation and Lanes' last start of it.
     func lastActive(_ record: SessionRecord) -> Date {
-        guard record.hasConversation, let saved = transcriptSaved[record.conversationId] else { return record.lastStartedAt }
+        guard record.maker == .claude, record.hasConversation, let saved = transcriptSaved[record.conversationId] else { return record.lastStartedAt }
         return max(saved, record.lastStartedAt)
     }
 
@@ -1768,13 +1988,13 @@ final class AppModel {
 
     /// Nothing was ever said in it, so there's nothing to resume.
     func isEmpty(_ record: SessionRecord) -> Bool {
-        record.kind == .claude && record.hasConversation && record.autoTitle == nil && record.branchOf == nil && unsaved.contains(record.id)
+        record.kind == .claude && !record.isShared && record.hasConversation && record.autoTitle == nil && record.branchOf == nil && unsaved.contains(record.id)
             && terminals[record.id]?.isRunning != true
     }
 
     /// Claude Code had this conversation and has deleted its file (after 30 days, unless told otherwise).
     func lostFile(_ record: SessionRecord) -> Bool {
-        record.kind == .claude && record.autoTitle != nil && unsaved.contains(record.id) && terminals[record.id] == nil
+        record.kind == .claude && !record.isShared && record.autoTitle != nil && unsaved.contains(record.id) && terminals[record.id] == nil
     }
 
     /// Takes the account's empty conversations off the list.
@@ -1786,10 +2006,23 @@ final class AppModel {
     /// Renames a conversation in Lanes; an empty name goes back to Claude Code's.
     func rename(_ id: UUID, to title: String) {
         let clean = TextSafety.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let project = projectLed(by: id) {
+            if !clean.isEmpty { updateProject(project.id) { $0.name = String(clean.prefix(120)) } }
+            return
+        }
         updateRecord(id) { $0.customTitle = clean.isEmpty ? nil : String(clean.prefix(120)) }
     }
 
     func activity(of id: UUID) -> ConversationActivity {
+        if crew.handing.contains(id) || isMakingCopy(id) { return .working }
+        if maker(of: id) != .claude {
+            // It's looked for first, or its conversation is read once more: the words are on their way.
+            guard let session = crew.sessions[id], session.isOpen else { return crew.opening.contains(id) && chats[id]?.outbox.isEmpty == false ? .working : .stopped }
+            if session.needsSignIn { return .needsYou("Needs sign-in") }
+            if let asked = session.asked.first { return .needsYou(asked.kind == .choice ? "Has a question" : "Needs permission") }
+            if session.state == .working || (session.state == .starting && chats[id]?.outbox.isEmpty == false) { return .working }
+            return unseen.contains(id) ? .unseen : .idle
+        }
         guard let session = terminals[id], session.isRunning else { return .stopped }
         if session.kind == .claude || claudeInside.contains(id) {
             switch session.programStatus?.state {
@@ -1807,6 +2040,21 @@ final class AppModel {
         return unseen.contains(id) ? .unseen : .idle
     }
 
+    /// It finished while nobody was looking.
+    func markFinished(_ id: UUID) { unseen.insert(id) }
+
+    /// Since when it waits for the person; nil when it doesn't any more.
+    func markWaiting(_ id: UUID, since: Date?) { if since == nil || waitingSince[id] == nil { waitingSince[id] = since } }
+
+    func setOutcome(_ id: UUID, _ words: String?) { outcomes[id] = words }
+
+    /// How long it was at it, once it's done.
+    @discardableResult
+    func worked(_ id: UUID, _ state: String) -> TimeInterval? {
+        if state == "working" { outcomes[id] = nil }
+        return workTimes[id, default: WorkTime()].update(state)
+    }
+
     /// Debug pictures only: shows a conversation as finished and not opened yet.
     func debugMarkUnseen(_ id: UUID) { unseen.insert(id) }
 
@@ -1814,8 +2062,8 @@ final class AppModel {
     /// its own window when that's the window in front.
     func markSeen() {
         guard NSApp.isActive else { return }
-        if settingsPart == nil { unseen.subtract(selectedSessions) }
-        unseen.subtract(terminals.values.filter { $0.terminal.window?.isKeyWindow == true }.map(\.id))
+        if settingsPart == nil { unseen.subtract(selectedSessions + chatsInPanes) }
+        unseen.subtract(terminals.values.filter { $0.terminal.window?.isKeyWindow == true }.map(\.id) + poppedOut.filter(isInFront))
     }
 
     private func notify(_ session: TerminalSession, body: String) {
@@ -1829,7 +2077,7 @@ final class AppModel {
     /// Says what Claude finished, unless you're looking at it. A moment later, because it may go
     /// straight on with something else it was sent.
     private func notifyFinished(_ session: TerminalSession) {
-        guard preferences.notifyFinished else { return }
+        guard preferences.notifyFinished, !endsTogether(session.id) else { return }
         Task { [weak self, weak session] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let self, let session, session.programStatus?.state == "done", !isFrontmost(session.id) else { return }
@@ -1840,11 +2088,12 @@ final class AppModel {
     /// A click on a notification: that conversation, in its own window if it has one.
     private func openFromNotification(_ id: UUID) {
         guard terminals[id] != nil || records.contains(where: { $0.id == id }) else { return }
-        if poppedOut.contains(id), let window = terminals[id]?.terminal.window {
+        if poppedOut.contains(id), let window = terminals[id]?.terminal.window ?? chats[id]?.window {
             window.makeKeyAndOrderFront(nil)
         } else {
             openMainWindow?()
-            show(id)
+            // All at one task are done: their results, rather than one of them.
+            if let run = together.run(of: id), run.seats.count > 1, isSettled(run) { compare(run.id) } else { show(id) }
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1855,17 +2104,19 @@ final class AppModel {
     @ObservationIgnored var openSessionWindow: ((UUID) -> Void)?
 
     /// Open in the main window, or in its own window while that's the window in front.
-    private func isFrontmost(_ id: UUID) -> Bool {
+    func isFrontmost(_ id: UUID) -> Bool {
         guard NSApp.isActive else { return false }
         // Settings covers the main window.
         if settingsPart != nil, !poppedOut.contains(id) { return false }
-        return selectedSessions.contains(id) || terminals[id]?.terminal.window?.isKeyWindow == true
+        return selectedSessions.contains(id) || chatsInPanes.contains(id) || isInFront(id)
     }
 
     /// Starts a fresh conversation for a saved session (when resuming isn't possible).
     func startFresh(_ id: UUID) {
-        guard let record = records.first(where: { $0.id == id }), record.kind == .claude,
+        guard let record = records.first(where: { $0.id == id }), record.kind == .claude, !record.isShared,
               terminals[id]?.isRunning != true else { return }
+        // It couldn't begin anywhere, and would lose the conversation it has.
+        if let gone = copyGone(id) { banner = gone; return }
         let conversation = UUID()
         updateRecord(id) {
             $0.conversationId = conversation.uuidString.lowercased()
@@ -2000,6 +2251,39 @@ final class AppModel {
         show(session.id)
     }
 
+    enum MakerTask { case install, signIn, signOut, update }
+
+    /// Runs a maker's own command where the person can see it: its installer, its sign-in (finished in their
+    /// browser) or its update. Lanes looks again once it's done, and goes back to where the person was.
+    func runMaker(_ maker: Maker, _ task: MakerTask) {
+        guard let lane = maker.lane else { return }
+        let program = crew.status(maker).program.map { Helpers.shellQuote($0.path) } ?? maker.command
+        let (name, command) = switch task {
+        case .install: ("Install \(maker.program)", maker.installCommand)
+        case .signIn: ("Sign in to \(maker.program)", program + " login")
+        case .signOut: ("Sign out of \(maker.program)", program + " logout")
+        case .update: ("Update \(maker.program)", program + " update")
+        }
+        let session = TerminalSession(kind: .shell, accountId: lane, name: name, folder: paths.home, preferences: preferences, signsIn: task == .signIn)
+        let (open, page, settings) = (selectedSessions, page, settingsPart)
+        session.onExit = { [weak self] session, _ in
+            Task {
+                guard let self else { return }
+                await self.makerChanged(maker)
+                // It did what it was for, and nobody has gone anywhere else since. Otherwise what it said stays there to read.
+                guard self.didWork(task, maker), self.selectedSessions == [session.id], self.settingsPart == nil else { return }
+                self.closeTab(session.id)
+                (self.selectedSessions, self.page) = (open.filter { self.record($0) != nil || self.terminals[$0] != nil }, page)
+                if settings != nil || task == .install { self.openSettings(maker: maker) }
+            }
+        }
+        // The page to sign in on, when it didn't open by itself.
+        session.onOpenLink = { _, link in Browsers.openClickedLink(link, with: .systemDefault) }
+        terminals[session.id] = session
+        session.start(executable: "/bin/zsh", arguments: ["-l", "-c", command + "; echo; echo 'Finished. You can close this tab.'"], environment: makerEnvironment.map { "\($0.key)=\($0.value)" }.sorted())
+        show(session.id)
+    }
+
     // MARK: What the window shows
 
     /// Opens one conversation or terminal, filling the window.
@@ -2013,8 +2297,9 @@ final class AppModel {
 
     /// One that just started. Already on screen, beside others or in a window of its own, it stays
     /// where it is: writing to one of several must not close the others.
-    private func showStarted(_ id: UUID) {
-        if selectedSessions.contains(id) || poppedOut.contains(id) { markSeen() } else { show(id) }
+    func showStarted(_ id: UUID) {
+        if leadDesk.startedQuietly(id) { return }
+        if selectedSessions.contains(id) || chatsInPanes.contains(id) || poppedOut.contains(id) { markSeen() } else { show(id) }
     }
 
     /// Adds a conversation beside the open ones (up to eight).
@@ -2037,7 +2322,7 @@ final class AppModel {
 
     /// Opens up to eight running conversations side by side.
     func showRunningSideBySide() {
-        let running = records.filter { terminals[$0.id]?.isRunning == true }
+        let running = records.filter { isRunning($0.id) }
             .sorted { $0.lastStartedAt > $1.lastStartedAt }.map(\.id)
         selectedSessions = Array(running.prefix(Self.maxPanes))
         markSeen()
@@ -2047,6 +2332,12 @@ final class AppModel {
         openMainWindow?()
         if part != nil { settingsAccount = nil }
         settingsPart = part ?? settingsPart ?? .general
+    }
+
+    /// The other makers' agents.
+    func openSettings(maker: Maker) {
+        openSettings(.agents)
+        settingsGoTo = .use(maker)
     }
 
     /// One account's own settings.
@@ -2065,15 +2356,16 @@ final class AppModel {
     /// The folder the account's most recent conversation used (terminals aside: this is where
     /// the sidebar's + starts Claude).
     func lastFolder(of accountId: UUID) -> URL? {
-        records.filter { $0.accountId == accountId && $0.kind == .claude }.max { $0.lastStartedAt < $1.lastStartedAt }
-            .map { URL(fileURLWithPath: $0.folder, isDirectory: true) }
+        records.filter { $0.accountId == accountId && $0.kind == .claude && !isProjectsOwn($0.folder) }.max { $0.lastStartedAt < $1.lastStartedAt }
+            // One that worked in its own copy: the next begins in the project, not in there.
+            .map { URL(fileURLWithPath: projectFolder($0.folder), isDirectory: true) }
     }
 
     /// The account last used in a folder (by a conversation or a terminal), so a folder opens
     /// with its usual account.
     func lastAccount(for folder: URL) -> UUID? {
         let path = EntryLinker.canonicalPath(folder)
-        return records.filter { EntryLinker.canonicalPath(URL(fileURLWithPath: $0.folder)) == path && account($0.accountId) != nil }
+        return records.filter { EntryLinker.canonicalPath(URL(fileURLWithPath: projectFolder($0.folder))) == path && account($0.accountId) != nil }
             .max { $0.lastStartedAt < $1.lastStartedAt }?.accountId
     }
 
@@ -2090,22 +2382,27 @@ final class AppModel {
         }
     }
 
-    /// How many live conversations already work in a folder: they can overwrite each other's work.
+    /// How many live conversations already work in a folder, whoever's: they can overwrite each other's work.
     func liveConversations(in folder: URL) -> Int {
         let path = EntryLinker.canonicalPath(folder)
-        return terminals.values.filter { $0.kind == .claude && $0.isRunning && reports[$0.id]?.worktree == nil
-            && EntryLinker.canonicalPath($0.folder) == path }.count
+        return terminals.values.filter { $0.kind == .claude && $0.isRunning && reports[$0.id]?.worktree == nil && ownCopy(of: $0.id) == nil
+            && EntryLinker.canonicalPath($0.folder) == path }.count + crew.open.filter { EntryLinker.canonicalPath($0.folder) == path }.count
     }
 
     /// Recent folders that still exist, newest first, each with the account last used there.
     func recentFolders(for kind: SessionRecord.Kind, limit: Int) -> [(folder: URL, account: Account)] {
         var seen = Set<String>()
         var found: [(URL, Account)] = []
-        for record in records.sorted(by: { lastActive($0) > lastActive($1) }) where found.count < limit {
-            guard let account = account(record.accountId), kind == .terminal || status(account.id).auth?.loggedIn == true,
-                  !seen.contains(record.folder), FileManager.default.fileExists(atPath: record.folder) else { continue }
-            seen.insert(record.folder)
-            found.append((URL(fileURLWithPath: record.folder, isDirectory: true), account))
+        // A folder Lanes keeps for a project isn't one to start anything else in.
+        for record in records.sorted(by: { lastActive($0) > lastActive($1) }) where found.count < limit && !isProjectsOwn(record.folder) {
+            // Where another maker's agent worked, with the account a folder's own conversations use, or the first there is.
+            let used = account(record.accountId) ?? (record.hasClaude ? nil : lastAccount(for: URL(fileURLWithPath: record.folder)).flatMap(account) ?? signedInAccounts.first ?? accounts.first)
+            // An agent's own copy counts as its project.
+            let folder = projectFolder(record.folder)
+            guard let account = used, kind == .terminal || status(account.id).auth?.loggedIn == true,
+                  !seen.contains(folder), FileManager.default.fileExists(atPath: folder) else { continue }
+            seen.insert(folder)
+            found.append((URL(fileURLWithPath: folder, isDirectory: true), account))
         }
         return found
     }
@@ -2234,6 +2531,7 @@ final class AppModel {
         // Asked again while the sessions are ending: those that have ended by now stay marked running.
         guard !isQuitting else { return }
         isQuitting = true
+        leadDesk.close()
         loopTask?.cancel()
         foregroundTask?.cancel()
         // A list of earlier conversations still open, with nothing picked: nothing to resume next time.
@@ -2242,22 +2540,33 @@ final class AppModel {
         // Offered for resuming next time: what's running right now, and what was still being offered.
         let offered = Set(resumable.map(\.id))
         for index in records.indices {
-            records[index].running = terminals[records[index].id]?.isRunning == true || offered.contains(records[index].id)
+            records[index].running = isRunning(records[index].id) || offered.contains(records[index].id)
             // Finished, and not looked at yet: it still says so next time.
             if unseen.contains(records[index].id) { records[index].unread = true }
         }
         for session in terminals.values where session.isRunning { session.hangUp(evenKept: stopKept) }
+        for session in crew.open { Task { await session.close() } }
+        // What a chat was to begin with, while its copy was still being made.
+        for id in together.making { chats[id]?.takeBackAll() }
         saveRecords()
         drafts.save()
     }
+
+    /// Words that Claude Code had when it ended, on their way back to the box.
+    @ObservationIgnored var takingBack: [UUID: Task<Void, Never>] = [:]
 
     /// Waits until every program has really ended (Claude Code saves as it goes), up to `limit` seconds,
     /// then removes the sessions' MCP files.
     func finishQuitting(limit: TimeInterval) async {
         let end = Date().addingTimeInterval(limit)
-        while terminals.values.contains(where: \.isRunning), Date() < end {
+        while terminals.values.contains(where: \.isRunning) || !crew.open.isEmpty, Date() < end {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        for one in takingBack.values { await one.value }
+        for chat in crew.chats.values { chat.save() }
+        for id in chats.keys where terminals[id].map({ !$0.isRunning && !$0.isKept }) ?? true { await takeBackUnheard(id) }
+        // A message that was on its way has gone or come back by now.
+        drafts.save()
         for session in terminals.values where !session.isRunning && !session.isKept && movedToBackground[session.id] == nil {
             try? FileManager.default.removeItem(at: SharingCoordinator.mcpFile(paths: paths, sessionKey: session.id.uuidString))
         }
@@ -2290,6 +2599,7 @@ final class AppModel {
     }
 
     func earlierCount(_ accountId: UUID) -> Int {
+        if let maker = Maker(lane: accountId) { return earlier(of: maker).count }
         guard let saved = history[accountId]?.entries else { return 0 }
         return saved.count - records.lazy.filter { $0.accountId == accountId && saved[$0.conversationId] != nil }.count
     }
@@ -2309,7 +2619,7 @@ final class AppModel {
 
     /// Days until Claude Code deletes a stopped conversation, when that's soon.
     func daysLeft(_ record: SessionRecord) -> Int? {
-        guard record.kind == .claude, terminals[record.id]?.isRunning != true, let saved = transcriptSaved[record.conversationId],
+        guard record.kind == .claude, !record.isShared, terminals[record.id]?.isRunning != true, let saved = transcriptSaved[record.conversationId],
               let account = account(record.accountId) else { return nil }
         let days = Retention.daysLeft(lastUsed: saved, keepDays: keepDays(account))
         return days <= 7 ? days : nil
@@ -2331,9 +2641,9 @@ final class AppModel {
     private func sleepQuietConversations() {
         let candidates = records.compactMap { record -> Sleep.Candidate? in
             guard record.kind == .claude, let session = terminals[record.id], session.kind == .claude, session.runState == .running else { return nil }
-            let onScreen = selectedSessions.contains(record.id) || poppedOut.contains(record.id)
-            return Sleep.Candidate(id: record.id, quiet: isQuiet(record.id) && session.wasReady && chats[record.id].map { $0.outbox.isEmpty && $0.inPrompt == nil } != false,
-                                   held: record.keepAwake || onScreen, saved: transcriptSaved[record.conversationId] != nil,
+            let onScreen = selectedSessions.contains(record.id) || poppedOut.contains(record.id) || chatsInPanes.contains(record.id)
+            return Sleep.Candidate(id: record.id, quiet: isQuiet(record.id) && session.wasReady && chats[record.id]?.hasWaiting != true,
+                                   held: record.keepAwake || onScreen || leadsWork(record), saved: transcriptSaved[record.conversationId] != nil,
                                    hasBackgroundWork: session.pid.map(ForegroundProgram.hasShellChild) ?? true, lastActive: lastActive(record))
         }
         for id in Sleep.due(candidates, afterHours: preferences.sleepAfterHours) { sleep(id) }
@@ -2370,6 +2680,8 @@ final class AppModel {
 
     /// What Claude Code says it's waiting for, when it says.
     func waitingFor(_ id: UUID) -> String? {
+        // A command says it all; the figures a tool would get say nothing without its name.
+        if let asked = crew.sessions[id]?.asked.first { return Redaction.text(String(((asked.kind == .access ? nil : asked.detail) ?? asked.parts.first?.text ?? asked.title).prefix(200))) }
         guard let message = terminals[id]?.programStatus?.message, !message.isEmpty else { return nil }
         return Redaction.text(String(StatusWords.asks(message).prefix(200)))
     }
@@ -2381,9 +2693,9 @@ final class AppModel {
     func openNextWaiting() {
         let list = waiting.map(\.id) + records.filter { unseen.contains($0.id) }.map(\.id)
         guard !list.isEmpty else { return }
-        let next = selectedSessions.first.flatMap { list.firstIndex(of: $0) }.map { list[($0 + 1) % list.count] } ?? list[0]
+        let next = (chatsInPanes.first ?? selectedSessions.first).flatMap { list.firstIndex(of: $0) }.map { list[($0 + 1) % list.count] } ?? list[0]
         openMainWindow?()
-        show(next)
+        openInPlace(next)
     }
 
     // MARK: Find and text size
@@ -2392,7 +2704,7 @@ final class AppModel {
     var focusedSession: UUID? {
         if let terminal = focusedTerminal, let id = terminals.values.first(where: { $0.terminal === terminal })?.id { return id }
         if let window = NSApp.keyWindow, let id = poppedOut.first(where: { chats[$0]?.window === window }) { return id }
-        return selectedSessions.first { chats[$0]?.hasCursor == true } ?? selectedSessions.first { $0 == focusedPane } ?? selectedSessions.first
+        return (selectedSessions + chatsInPanes).first { chats[$0]?.hasCursor == true } ?? selectedSessions.first { $0 == focusedPane } ?? selectedSessions.first
     }
 
     /// The terminal the menus act on: the one being typed in, else the only one open.
@@ -2416,7 +2728,7 @@ final class AppModel {
             let id = selectedSessions[index]
             if showsChat(id) { chat(id).focusRequests += 1 } else if let terminal = terminals[id]?.terminal { terminal.window?.makeFirstResponder(terminal) }
         } else {
-            let running = sidebarOrder.filter { terminals[$0]?.isRunning == true && terminals[$0]?.kind != .shell }
+            let running = sidebarOrder.filter { isRunning($0) && terminals[$0]?.kind != .shell }
             if running.indices.contains(index) { show(running[index]) }
         }
     }

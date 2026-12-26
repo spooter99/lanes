@@ -1,0 +1,385 @@
+#!/usr/bin/python3 -I
+"""Stand-ins for xAI's Grok Build and Google's Antigravity: enough of `grok agent stdio` and `agy acp` (the Agent
+Client Protocol, each in its maker's own way) to try Lanes with. They never go online. `agy` is a link to this file.
+
+What it does depends on words in the message: "look at the chart", "build it", "use two agents", "run the tests" (asks
+first), "ask me", "fix" or "edit" (changes files in the folder, for real), "search the web", "refund" (a connection's
+tool), "slowly", "in the background" (Grok goes on by itself afterwards), "reach the limit", "stop working" (ends in the
+middle), "at length" (a long reply, a word at a time), "print a lot" (50 MB) and "small pieces" (5,000 a second, for ten
+seconds). In plan mode it writes a plan. Anything else gets a short answer.
+
+DEMO_GROK_SIGNED_OUT=1, DEMO_AGY_SIGNED_OUT=1  signed out, until `grok login` or `agy login`
+DEMO_GROK_PACE=0.1, DEMO_AGY_PACE=0.1          ten times as fast, for tests
+Each keeps its conversations in ~/.grok-stand-in or ~/.agy-stand-in: never in the real one's folder.
+"""
+import base64, json, os, re, struct, sys, threading, time, traceback, uuid, zlib
+ME = os.path.basename(sys.argv[0]); GROK = ME != "agy"
+NAME = "GROK" if GROK else "AGY"; VERSION = "1.0.77" if GROK else "1.6.4"
+HOME = os.path.expanduser("~/.%s-stand-in" % ME); MARK = HOME + "/signed-in"
+PACE = float(os.environ.get("DEMO_%s_PACE" % NAME, "1")); args = [a for a in sys.argv[1:] if a != "--no-auto-update"]
+def signed_in(): return os.path.exists(MARK) or not os.environ.get("DEMO_%s_SIGNED_OUT" % NAME)
+def nap(seconds): time.sleep(seconds * PACE)
+
+EFFORTS = {"low": ("Low", "Quick, fast implementations"), "medium": ("Medium", "Balanced effort"), "high": ("High", "Extensive reasoning"), "xhigh": ("Extra High", "Highest effort and reasoning level")}
+#          id, name, about, efforts, the usual one, room
+MODELS = [("grok-demo-5", "Grok Demo 5", "The most capable, for hard work", ["low", "medium", "high", "xhigh"], "high", 500000), ("grok-demo-fast", "Grok Demo Fast", "Quick, for everyday work", ["low", "medium", "high"], "medium", 250000)] if GROK else \
+         [("gemini-demo-pro", "Gemini Demo Pro", "", ["low", "high"], "high", 1048576), ("gemini-demo-flash", "Gemini Demo Flash", "", ["low", "medium", "high"], "medium", 1048576), ("gemini-demo-lite", "Gemini Demo Lite", "", [], None, 1048576)]
+MODES = [("default", "Default", "Ask before edits and commands, per your permission settings."), ("accept-edits", "Accept edits", "Approve file edits in the workspace without asking."),
+         ("auto", "Auto", "Approve edits and safe commands, and ask before irreversible actions."), ("plan", "Plan", "Plan carefully before executing a task.")]
+
+if args[:1] in (["--version"], ["-v"]): print("grok %s (stand-in) [stable]" % VERSION if GROK else VERSION); sys.exit()
+if args[:2] == ["login", "--status"] and not GROK:
+    print("Signed in as sam@example.com." if signed_in() else "Error: not signed in; run 'agy login' to sign in", file=sys.stdout if signed_in() else sys.stderr); sys.exit(0 if signed_in() else 1)
+if args[:1] == ["login"]:
+    print("Opening your browser to sign in…\n\n  (the page to sign in to %s opens in the browser)\n" % ("Grok" if GROK else "Google"), flush=True)
+    nap(2); os.makedirs(HOME, exist_ok=True); open(MARK, "w").close(); print("Signed in."); sys.exit()
+if args[:1] == ["logout"]:
+    if os.path.exists(MARK): os.remove(MARK)
+    print("Signed out."); sys.exit()
+if args[:1] == ["models"]:
+    if GROK: print("%s\n\nDefault model: %s\n\nAvailable models:\n" % ("You are logged in with grok.com." if signed_in() else "You are not authenticated.", MODELS[0][0]) + "\n".join(("  * %s (default)" if n == 0 else "  - %s") % m[0] for n, m in enumerate(MODELS))); sys.exit()
+    if not signed_in(): sys.exit("Error: Please sign in to view available models. Launch the CLI without arguments to sign in.")
+    print("Fetching available models...")
+    for m in MODELS: print("\n".join("%s-%s\t%s (%s)" % (m[0], e, m[1], EFFORTS[e][0]) for e in m[3]) or "%s\t%s" % (m[0], m[1]))
+    sys.exit()
+if args[:1] == ["usage"]:
+    if GROK: sys.exit("Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.")
+    if not signed_in(): sys.exit("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.")
+    # Made up: the real one's exact answer isn't in its documentation.
+    soon = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + s))
+    print(json.dumps({"quotas": [{"group": "Gemini models", "limit": "5 hours", "remaining_percentage": 71, "reset_time": soon(9000)}, {"group": "Gemini models", "limit": "Week", "remaining_percentage": 46, "reset_time": soon(290000)}]})); sys.exit()
+if not (args[:1] == ["agent"] and args[-1] == "stdio" if GROK else args[:1] == ["acp"]): sys.exit("This is only a stand-in for %s: it knows --version, login, logout, models, usage and %s." % (ME, "agent stdio" if GROK else "acp"))
+LOOKS = "--agent" in args
+
+writing = threading.Lock(); answers = {}; asked = [0]
+def out(**message):
+    with writing: sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n"); sys.stdout.flush()
+class Stopped(Exception): pass
+class Refused(Exception): pass
+def named(words):
+    """A conversation's name: the message's first words, without small ones left over at the end."""
+    said = words.split()[:7]
+    while len(said) > 2 and len(words.split()) > 7 and said[-1].lower().strip(",.") in ("a", "an", "and", "at", "for", "in", "is", "it", "of", "on", "or", "says", "so", "that", "the", "then", "to", "with"): said.pop()
+    said = " ".join(said).rstrip(",.;:"); return said[:1].upper() + said[1:] or "A picture"
+
+class Session:
+    """A conversation, kept in a file so it can be carried on."""
+    def __init__(s, cwd, sid=None, kept=None):
+        s.id = sid or str(uuid.uuid4()); s.cwd = os.path.realpath(cwd); s.said = []; s.model = MODELS[0]; s.effort = MODELS[0][4]; s.mode = "default"; s.used = 9000; s.step = 0; s.always = set(); s.title = None; s.looks = LOOKS
+        for k, v in (kept or {}).items():
+            if k not in ("cwd", "updated"): setattr(s, k, next(m for m in MODELS if m[0] == v) if k == "model" else v)
+        s.stop = threading.Event(); s.open = []; s.joined = []
+    @staticmethod
+    def find(sid):
+        try: return json.load(open("%s/%s.json" % (HOME, os.path.basename(sid or ""))))
+        except (OSError, ValueError): return None
+    @staticmethod
+    def saved():
+        """Every one it has kept, the latest first."""
+        found = [(n[:-5], Session.find(n[:-5])) for n in (os.listdir(HOME) if os.path.isdir(HOME) else []) if n.endswith(".json")]
+        return sorted(((i, k) for i, k in found if k and k.get("cwd") and k["said"]), key=lambda one: -one[1]["updated"])
+    def keep(s):
+        os.makedirs(HOME, exist_ok=True)
+        json.dump({"cwd": s.cwd, "updated": time.time(), "said": s.said, "model": s.model[0], "effort": s.effort, "used": s.used, "step": s.step, "title": s.title}, open("%s/%s.json" % (HOME, s.id), "w"))
+
+    # What it's set to
+    def options(s):
+        def one(i, name, kind, now, all): return {"id": i, "name": name, "category": kind, "type": "select", "currentValue": now, "options": [{"value": v, "name": n, **({"description": d} if d else {})} for v, n, d in all]}
+        all = [one("model", "Model", "model", s.model[0], [m[:3] for m in MODELS])]
+        if s.model[3]: all.append(one("reasoning_effort" if GROK else "thought_level", "Reasoning Effort" if GROK else "Thinking Level", "thought_level", s.effort, [(e, EFFORTS[e][0] + (" Effort" if GROK else ""), EFFORTS[e][1] if GROK else "") for e in s.model[3]]))
+        return all + ([] if GROK else [one("mode", "Mode", "mode", s.mode, MODES)])
+    def state(s):
+        if GROK: return {"models": catalogue(s.model[0]), "configOptions": s.options()}
+        flat = [("%s-%s" % (m[0], e), "%s (%s)" % (m[1], EFFORTS[e][0])) for m in MODELS for e in m[3]] + [(m[0], m[1]) for m in MODELS if not m[3]]
+        return {"models": {"availableModels": [{"modelId": i, "name": n} for i, n in flat], "currentModelId": s.model[0] + ("-" + s.effort if s.effort else "")},
+                "modes": {"currentModeId": s.mode, "availableModes": [{"id": i, "name": n, "description": d} for i, n, d in MODES]}, "configOptions": s.options()}
+    def set(s, option, value):
+        if option == "model": s.model = next(m for m in MODELS if m[0] == value); s.effort = s.effort if s.effort in s.model[3] else s.model[4]
+        elif option == "mode":
+            s.mode = value; s.tell("current_mode_update", currentModeId=value)
+        else: s.effort = value
+
+    # What it tells
+    def tell(s, update, who=None, /, keep=False, **more):
+        update = {"sessionUpdate": update, **more}
+        if keep: s.said.append(update)
+        out(method="session/update", params={"sessionId": who or s.id, "update": update})
+    def own(s, update, /, **more): out(method="_x.ai/session_notification", params={"sessionId": s.id, "update": {"sessionUpdate": update, **more}})
+    def check(s):
+        if s.stop.is_set(): raise Stopped()
+    def pause(s, seconds):
+        s.stop.wait(seconds * PACE); s.check()
+    def room(s, more=700):
+        s.used += more
+        if not GROK: s.tell("usage_update", used=s.used, size=s.model[5])
+    def think(s, about, seconds=1.2):
+        words = about + "." if GROK else "**%s**\n\n" % about
+        if GROK:
+            for w in words.split(): s.tell("agent_thought_chunk", content={"type": "text", "text": w + " "}); s.pause(seconds / 8)
+        else: s.pause(seconds); s.step += 1; s.tell("agent_thought_chunk", content={"type": "text", "text": words}, messageId="step-%d" % s.step)
+    def say(s, words, wait=.03, who=None):
+        s.step += 1; more = {} if GROK else {"messageId": "step-%d" % s.step}
+        for w in re.findall(r"\S+\s*", words): s.tell("agent_message_chunk", who, content={"type": "text", "text": w}, **more); s.pause(wait)
+        if not who: s.said.append({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": words}, **more}); s.room(300)
+
+    # What it does
+    def call(s, tool, kind, given, title, work=None, content=None, ask=None, wait=.5, who=None, after=None, place=None):
+        """One step: told, asked about if it has to be, done, and told again with what came of it. `work` gives (text, raw, failed)."""
+        i = "call_" + uuid.uuid4().hex[:12]; places = {"locations": [{"path": place}]} if place else {}
+        meta = {"_meta": {"x.ai/tool": {"version": 1, "name": tool, "kind": kind, "namespace": "grok_build"}}} if GROK else {"name": tool}
+        if GROK: s.tell("tool_call", who, toolCallId=i, title=tool, rawInput=given, **meta)
+        whole = {"toolCallId": i, "kind": kind, "title": title, "rawInput": given, **places, **meta, **({"content": content} if content else {})}
+        s.tell("tool_call_update" if GROK else "tool_call", who, **whole, **({} if GROK else {"status": "in_progress"}))
+        if ask and not s.allowed(ask, whole, who):
+            s.tell("tool_call_update", who, toolCallId=i, status="failed", content=[text("User rejected the execution for tool `%s`" % tool if GROK else "permission check failed: user denied permission")])
+            if GROK: raise Refused()
+            return False
+        s.pause(wait); said, raw, failed = (work(i) if work else ("ok", {}, False))
+        end = {"toolCallId": i, "status": "failed" if failed == "whole" else "completed", "rawOutput": raw, "content": said if isinstance(said, list) else (after or [text(said)])}
+        s.tell("tool_call_update", who, **end)
+        if not who: s.said.append({"sessionUpdate": "tool_call", **whole, **end}); s.room()
+        return not failed
+    def allowed(s, what, call, who):
+        if s.looks: return False
+        if s.mode in ("always", "auto") or what in s.always or (what == "edit" and s.mode == "accept-edits"): return True
+        options = [("yes", "Yes, proceed", "allow_once"), ("always", "Yes, allow all edits during this session" if what == "edit" else "Yes, and don't ask again for bash commands", "allow_always"), ("no", "No, and tell Grok what to do differently", "reject_once")] if GROK else [("allow", "Allow", "allow_once"), ("deny", "Deny", "reject_once")]
+        answer = s.ask("session/request_permission", toolCall=call, options=[{"optionId": i, "name": n, "kind": k} for i, n, k in options], sessionId=who or s.id).get("outcome") or {}
+        if answer.get("optionId") == "always": s.always.add(what)
+        return answer.get("optionId") in ("yes", "always", "allow")
+    def ask(s, method, **params):
+        asked[0] += 1; i = asked[0] if GROK else "stand-in:%d" % asked[0]; answers[i] = [threading.Event(), {}]
+        out(id=i, method=method, params={"sessionId": s.id, **params})
+        while not answers[i][0].wait(.05): s.check()
+        s.check(); return answers.pop(i)[1]
+
+    def read(s, path, who=None):
+        whole = os.path.join(s.cwd, path); there = os.path.exists(whole); body = open(whole, errors="replace").read() if there and not path.endswith(".png") else ""
+        if path.endswith(".png"):
+            data = base64.b64encode(open(whole, "rb").read()).decode()
+            after = [{"type": "content", "content": {"type": "image", "data": data, "mimeType": "image/png"}}] if GROK else [text("Showing binary file of type image/png")]
+        else: after = [text(body if there else "Error: %s does not exist." % whole)]
+        s.call("read_file", "read", {"target_file": whole} if GROK else {"Path": whole}, "Read `%s`" % whole if GROK else "File " + path, lambda i: ("", {}, False if there else "whole"), after=after, who=who, place=whole)
+    def search(s, words, found, who=None):
+        if GROK: s.call("grep", "search", {"pattern": words, "path": s.cwd}, words, lambda i: ("found %d matches\n%s" % (len(found), "\n".join(found)), {}, False), who=who)
+        else: s.run("rg -n '%s' src" % words, "Look for “%s”" % words, found, who=who, free=True)
+    def run(s, command, why, lines, wait=.1, fails=False, who=None, ask=False, free=False):
+        def work(i):
+            so = ""
+            for l in lines:
+                s.pause(wait); so += l + "\n"
+                if GROK: s.tell("tool_call_update", who, toolCallId=i, status="in_progress", content=[text(so)], rawOutput={"type": "Bash", "exit_code": 0})
+            return so if GROK else "Command exited with code %d.\n\nCommand output:\n%s" % (3 if fails else 0, so.replace("\n", "\r\n")), {"type": "Bash", "exit_code": 3 if fails else 0}, fails
+        return s.call("run_terminal_command" if GROK else "run_command", "execute", {"command": command, "description": why} if GROK else {"CommandLine": command, "toolSummary": why}, "Execute `%s`" % command if GROK else command, work, ask="run" if ask else None, who=who, wait=.2)
+    def change(s, path, new):
+        whole = os.path.join(s.cwd, path); old = open(whole).read() if os.path.exists(whole) else None
+        diff = [{"type": "diff", "path": whole, "newText": new, **({"oldText": old or ""} if GROK or old is not None else {})}]
+        def work(i): os.makedirs(os.path.dirname(whole), exist_ok=True); open(whole, "w").write(new); return "", {}, False
+        return s.call(("write" if old is None else "search_replace") if GROK else ("write_file" if old is None else "edit_file"), "edit", {"file_path": whole} if GROK else {"Path": whole},
+                      ("Write `%s`" if old is None else "Edit `%s`") % whole if GROK else "File " + path, work, content=diff, after=diff, ask="edit", place=whole)
+    def todo(s, steps, done):
+        states = ["completed" if n < done else "in_progress" if n == done else "pending" for n in range(len(steps))]
+        if GROK: s.tell("plan", keep=True, entries=[{"content": t, "priority": "medium", "status": st} for t, st in zip(steps, states)])
+        else: s.call("update_steps", "other", {"steps": [{"title": t, "status": "done" if st == "completed" else st} for t, st in zip(steps, states)]}, "Run update_steps", wait=.05)
+    def connection(s, server, tool, given, said):
+        return s.call("use_tool" if GROK else "call_mcp_tool", "other", {"tool_name": server + "__" + tool, "tool_input": given} if GROK else {"ServerName": server, "ToolName": tool, "Arguments": given}, server + "__" + tool, lambda i: (said, {}, False), ask="tool")
+
+def text(words): return {"type": "content", "content": {"type": "text", "text": words}}
+def catalogue(now): return {"currentModelId": now, "availableModels": [{"modelId": m[0], "name": m[1], "description": m[2], "_meta": {"totalContextTokens": m[5], "supportsReasoningEffort": True, "reasoningEffort": m[4],
+                            "reasoningEfforts": [{"id": e, "value": e, "label": EFFORTS[e][0] + " Effort", "description": EFFORTS[e][1], "default": e == m[4]} for e in reversed(m[3])]}} for m in MODELS]}
+def drawing(path, w=960, h=600):
+    """A small chart, so there's a real picture to look at."""
+    bars = [.35, .5, .42, .66, .58, .8, .92]; wide = (w - 120) // len(bars); rows = []
+    for y in range(h):
+        row = bytearray(b"\0")
+        for x in range(w):
+            i = (x - 60) // wide if 60 <= x < 60 + wide * len(bars) else -1
+            row += bytes((90, 120, 200) if i >= 0 and 16 < (x - 60) % wide < wide - 16 and h - 50 - bars[i] * (h - 120) < y < h - 50 else (250, 249, 245))
+        rows.append(bytes(row))
+    def part(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(b"".join(rows))) + part(b"IEND", b""))
+
+# What it can be asked for
+
+CART = "import { round } from './money'\n\nexport function total(lines: Line[]) {\n  const sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\n  return round(sum)\n}\n"
+def looks(s):
+    for n in ("sales.png", "sales-before.png"):
+        drawing(os.path.join(s.cwd, n)); s.read(n)
+    s.say("Sales went up every day but two, and Sunday was the best.")
+def builds(s): s.run("npm run build", "Build the shop", ["[%d/8] bundling %s" % (n, f) for n, f in enumerate(("cart", "checkout", "account", "orders", "search", "emails", "admin", "assets"), 1)] + ["built in 8.1s"], wait=1); s.say("Built.")
+def helpers(s):
+    two = [("Read the cart code", lambda h: s.read("src/cart.ts", h), "The total is rounded once, at the end.", 3), ("Check how refunds round", lambda h: s.search("round(", ["src/refund.ts:12"], h), "Refunds call the same `round()`. **One change fixes both.**", 5)]
+    s.say("Two agents are looking into it. I'll sum up what they find."); problems = []
+    def one(label, does, said, wait):
+        child = str(uuid.uuid4())
+        def work(i):
+            if GROK: s.own("subagent_spawned", child_session_id=child, subagent_type="explore", description=label)
+            began = time.time()
+            if GROK: does(child); s.pause(wait); s.run("npm test", "Run the cart tests", ["12 passed"], who=child); s.say(said, who=child)
+            else: s.pause(wait + 1)
+            if GROK: s.own("subagent_finished", child_session_id=child, status="completed", tool_calls=2, duration_ms=int((time.time() - began) * 1000) + wait * 1000, tokens_used=18000 + wait * 900, output=said)
+            return said, {"type": "SubagentCompleted", "output": said}, False
+        try: s.call("spawn_subagent" if GROK else "invoke_subagent", "other", {"description": label, "prompt": "Look into it: " + label.lower() + "."} if GROK else {"TypeName": "research", "Role": label, "Prompt": "Look into it: " + label.lower() + "."}, label, work, wait=.1)
+        except Stopped as e: problems.append(e)
+    both = [threading.Thread(target=one, args=t) for t in two]
+    for t in both: t.start(); time.sleep(.05)
+    for t in both: t.join()
+    s.check(); s.say("Both agree: the cart rounds once now, and refunds use the same function.")
+def tests(s):
+    if s.run("npm test", "Run the tests", ["", "> shop@1.4.0 test", "> vitest run", "", " ✓ src/cart.test.ts (11 tests)", "", " Tests  11 passed (11)"], ask=True): s.say("All 11 tests pass.")
+    else: s.say("All right, I won't run them.")
+def fixes(s):
+    steps = ["See how the total is made", "Take the code off before rounding", "Cover it with a test"]
+    s.think("Looking at the cart"); s.todo(steps, 0); s.say("I'll start with how the total is made."); path = os.path.join(s.cwd, "src/cart.ts")
+    if not os.path.exists(path): os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write(CART)
+    s.search("total", ["src/cart.ts:3:export function total(lines: Line[]) {"]); s.read("src/cart.ts"); old = open(path).read(); s.todo(steps, 1)
+    new = old.replace("export function total(lines: Line[])", "export function total(lines: Line[], code?: string)").replace("  return round(sum)", "  return round(discounted(sum, code))").replace("import { round } from './money'", "import { discounted } from './discount'\nimport { round } from './money'")
+    if new == old: new = old + "\n// Looked at by %s.\n" % ("Grok" if GROK else "Gemini")
+    if not s.change("src/cart.ts", new): return s.say("I've left the files as they were.")
+    s.change("src/discount.ts", "const codes: Record<string, number> = { WELCOME10: 0.1, FRIENDS20: 0.2 }\n\n/** The sum less what the code takes off. An unknown code takes off nothing. */\nexport function discounted(sum: number, code?: string) {\n  return sum * (1 - (codes[code ?? ''] ?? 0))\n}\n")
+    s.todo(steps, 3); s.say("Discount codes work now. The code comes off the sum **before** it's rounded, so totals stay right to the cent.\n\n- `src/discount.ts` holds the codes\n- `total()` in `src/cart.ts` takes the code as a second value")
+def asks(s):
+    two = [("Where should the discount code go?", ["In the cart", "At checkout"], False), ("Which codes come first?", ["WELCOME10", "FRIENDS20", "Staff codes"], True)]; got = []
+    def work(i):
+        if GROK:
+            a = s.ask("_x.ai/ask_user_question", toolCallId=i, mode="default", questions=[{"question": q, "options": [{"label": o, "description": ""} for o in all], "multiSelect": m} for q, all, m in two])
+            got.extend(", ".join(a["answers"][q]) for q, _, _ in two if q in (a.get("answers") or {}))
+        else:
+            fields = {}
+            for n, (q, all, m) in enumerate(two, 1):
+                one = [{"const": str(k), "title": o} for k, o in enumerate(all, 1)]
+                fields["q%d" % n] = {"type": "array", "title": q, "items": {"anyOf": one}} if m else {"type": "string", "title": q, "oneOf": one}; fields["q%d_other" % n] = {"type": "string", "title": "Other", "description": "Optional free-form answer to: " + q}
+            a = (s.ask("elicitation/create", toolCallId=i, mode="form", message="The agent has 2 questions.", requestedSchema={"type": "object", "properties": fields}).get("content") or {})
+            for n, (q, all, m) in enumerate(two, 1):
+                v = a.get("q%d" % n); picked = [all[int(k) - 1] for k in (v if isinstance(v, list) else [v] if v else [])] + ([a["q%d_other" % n]] if a.get("q%d_other" % n) else [])
+                if picked: got.append(", ".join(picked))
+        return "", {}, False
+    s.call("ask_user_question" if GROK else "ask_question", "other", {"questions": [{"question": q, "options": [{"label": o, "description": ""} for o in all] if GROK else all, "multiSelect": m} for q, all, m in two]}, "Ask 2 questions", work, after=[text("")])
+    s.say("Good. I'll go with: " + "; ".join(got) + "." if got else "No answer, so I'll put it in the cart, one code at a time.")
+def searches(s):
+    s.call("web_search" if GROK else "search_web", "search", {"query": "rounding money in JavaScript"}, "Search the web", lambda i: ("Found 6 pages", {}, False), wait=1.5)
+    s.say("Most agree: add in whole cents, and round once at the end.")
+def refunds(s):
+    if s.connection("shop-admin", "list_refunds", {"days": 7}, "3 refunds this week"): s.say("Three refunds this week, all under $30.")
+    else: s.say("All right, I won't look at them.")
+def slowly(s):
+    for said, run in [("Read the orders", "cat orders.json"), ("Add them up", "npm run totals"), ("Compare the two", "npm run compare")] * 2:
+        s.run(run, said, ["order %d total %.2f" % (1000 + n, 24 + n / 100) for n in range(6)], wait=.8)
+        if s.joined: s.say("Noted: “%s”. I'll take that along." % s.joined.pop(0)[:80])
+    s.say("The orders add up. **Nothing is a cent off** any more.")
+def background(s):
+    if not GROK: s.run("npm run build", "Build the shop", ["built in 3.1s"], wait=3); return s.say("Built, and I waited for it.")
+    i = "call_" + uuid.uuid4().hex[:12]; given = {"command": "npm run build", "description": "Build the shop"}
+    s.tell("tool_call", toolCallId=i, title="Execute `npm run build`", kind="execute", rawInput=given, _meta={"x.ai/tool": {"name": "run_terminal_command"}}); s.pause(.4)
+    s.tell("tool_call_update", toolCallId=i, status="completed", content=[text("Moved to the background.")], rawOutput={"type": "BackgroundTaskStarted", "task_id": i}); s.say("The build goes on by itself. I'll tell you when it's done.")
+    def later():
+        nap(4); out(method="_x.ai/task_completed", params={"sessionId": s.id, "update": {"sessionUpdate": "task_completed", "task_snapshot": {"task_id": i, "output": "built in 3.1s\n", "exit_code": 0}}})
+        try: s.say("The build is done.")
+        except Stopped: pass
+        s.own("turn_completed", prompt_id="task-completed-" + i, stop_reason="end_turn"); s.keep()
+    threading.Thread(target=later, daemon=True).start()
+PART = "### Part %d\n\nEvery line is rounded **before** it's added, so three half-cents become a whole one. The fix is to add first and round once, at the end, in `total()`.\n\n- Refunds use the same function\n- Old orders keep the total they were charged\n\n```ts\nconst sum = lines.reduce((a, l) => a + l.price * l.qty, 0)\nreturn round(sum)\n```\n\n"
+def at_length(s): s.say("".join(PART % (n + 1) for n in range(8)), wait=.02)
+def prints_a_lot(s):
+    line = "node_modules/thing/index.js: 1048 bytes, looked at and left as it was\n"; piece = line * 58
+    def work(i):
+        so = ""
+        # What it printed so far, each time, as much of it as is kept.
+        for n in range(12800):
+            so = (so + piece)[-30000:]
+            if n % 40 == 0: s.check(); s.tell("tool_call_update", toolCallId=i, status="in_progress", content=[text(so)])
+        return so, {"type": "Bash", "exit_code": 0}, False
+    s.call("run_terminal_command" if GROK else "run_command", "execute", {"command": "npm run everything", "description": "Run everything"} if GROK else {"CommandLine": "npm run everything", "toolSummary": "Run everything"}, "Execute `npm run everything`", work)
+    s.say("It printed a lot, and all of it was fine.")
+def small_pieces(s):
+    s.step += 1; more = {} if GROK else {"messageId": "step-%d" % s.step}
+    for n in range(50000):
+        s.tell("agent_message_chunk", content={"type": "text", "text": "word%s" % (" " if n % 20 else ".\n\n")}, **more)
+        if n % 100 == 99: s.pause(.02)
+class Limit(Exception): pass
+def limit(s): s.think("Looking at the orders"); raise Limit()
+def ends(s): s.say("I'll have a look at"); print("panicked at src/session.rs:42: something broke", file=sys.stderr, flush=True); os._exit(101)
+def plans(s):
+    s.think("Working out the steps"); s.search("total", ["src/cart.ts:3:export function total(lines: Line[]) {"])
+    words = "# Discount codes in the cart\n\n1. Add `src/discount.ts` with the codes and what each takes off\n2. Let `total()` take a code, and use it before rounding\n3. Cover it with a test: three lines, one code\n"
+    if not GROK: s.tell("plan_update", keep=True, plan={"type": "markdown", "planId": "plan", "content": words}); return s.say("Here's the plan. Say the word and I'll start.")
+    go = []
+    def work(i): a = s.ask("_x.ai/exit_plan_mode", toolCallId=i, planContent=words); go.append(a.get("feedback") or a.get("outcome")); return "", {}, False if a.get("outcome") == "approved" else "whole"
+    if s.call("exit_plan_mode", "other", {}, "Plan: Exit", work): s.mode = "default"; s.tell("current_mode_update", currentModeId="default"); fixes(s)
+    else: s.say("I'll change the plan" + (": " + go[0] if go[0] not in (None, "cancelled") else "") + ".")
+def plain(s): s.read("src/cart.ts") if os.path.exists(s.cwd + "/src/cart.ts") else None; s.say("The totals are rounded once, at the end, in `src/cart.ts`. Tell me what to change, and I'll do it.")
+WORK = [("at length", at_length), ("print a lot", prints_a_lot), ("small pieces", small_pieces), ("look at the chart", looks), ("build it", builds), ("two agents", helpers), ("run the tests", tests), ("ask me", asks), ("search the web", searches), ("refund", refunds), ("slowly", slowly), ("in the background", background), ("limit", limit), ("stop working", ends), ("fix", fixes), ("edit", fixes)]
+
+def turn(s, i, prompt):
+    words = "\n".join(b.get("text", "") for b in prompt if b["type"] == "text"); s.stop.clear()
+    # The person's own words come last, after what was said before they changed agents.
+    words = words.rsplit("The person's message:\n\n", 1)[-1]; low = words.lower(); result = {"stopReason": "end_turn"}; error = None
+    s.said.append({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": words}})
+    if s.title is None and not low.startswith("/"): s.title = named(words); s.tell("session_info_update", title=s.title)
+    if any(b["type"] == "image" for b in prompt): low += " picture"
+    try:
+        s.pause(.4)
+        if low.startswith("/compact"):
+            s.pause(1.5); s.used = 4000
+            if GROK: s.own("auto_compact_completed", tokens_before=s.used, tokens_after=4000)
+            else: s.tell("compaction_update", compactionId=uuid.uuid4().hex[:8], status="completed"); s.room(0)
+        elif low.startswith("/usage"): s.say("### Session\n- Context: %d / %d tokens\n\n### Quota\n- Gemini models: 46%% left this week" % (s.used, s.model[5]))
+        elif s.mode == "plan": plans(s)
+        elif s.looks: s.read("src/cart.ts"); s.say("I've only looked: the cart adds the lines up and rounds the sum once. That's right as it is.")
+        else: next((does for phrase, does in WORK if phrase in low), (lambda s: s.say("I can see the picture. What would you like to know about it?")) if "picture" in low else plain)(s)
+    except Stopped: result = {"stopReason": "cancelled"}
+    except Refused: result = {"stopReason": "cancelled", "_meta": {"cancellationCategory": "PermissionRejected"}}
+    except Limit:
+        if GROK: error = {"code": -32003, "message": "Rate limited", "data": "API error (status 429 Too Many Requests): usage_limit_reached: You have reached your weekly usage limit. It resets in 2 hours 30 minutes."}
+        else: s.tell("agent_message_chunk", content={"type": "text", "text": "\n⚠ agent executor error: generating and executing: Error 429, Message: You exceeded your current quota., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:9000s]]\n"})
+    except Exception as e: traceback.print_exc(); error = {"code": -32603, "message": "Internal error", "data": {"message": "The stand-in broke: %s" % e}}
+    s.keep()
+    if GROK: result["_meta"] = {**result.get("_meta", {}), "totalTokens": s.used}
+    # A message that joined takes the turn over: the first is answered at once, the last with its end.
+    out(id=s.open.pop(), **({"error": error} if error else {"result": result}))
+
+sessions = {}
+def serve(m):
+    method, p, i = m.get("method"), m.get("params") or {}, m.get("id"); s = sessions.get(p.get("sessionId")); done = lambda **r: out(id=i, result=r)
+    def opened(s):
+        sessions[s.id] = s; meta = p.get("_meta") or {}; s.looks = s.looks or "agentProfile" in meta
+        s.mode = "always" if meta.get("yoloMode") else "auto" if meta.get("autoMode") else s.mode if s.mode in ("default", "plan") or not GROK else "default"
+        done(**({"sessionId": s.id} if method == "session/new" else {}), **s.state())
+        s.tell("available_commands_update", availableCommands=[{"name": "compact", "description": "Make room in the conversation", "input": None}] + ([{"name": "always-approve", "description": "Skip all permission prompts", "input": {"hint": "on|off"}}, {"name": "deep-research", "description": "Research with several agents, and write a report", "input": {"hint": "<query>"}}] if GROK else
+               [{"name": "goal", "description": "Run until the goal is finished"}, {"name": "usage", "description": "Show token usage and what's left of the plan"}]))
+    if method == "initialize":
+        can = {"loadSession": True, "promptCapabilities": {"image": True, "audio": not GROK, "embeddedContext": True}, "sessionCapabilities": {"list": {}, "resume": {}, "close": {}, **({} if GROK else {"additionalDirectories": {}, "fork": {}})}, "mcpCapabilities": {"http": True}}
+        done(protocolVersion=1, agentCapabilities=can, **({"authMethods": [{"id": "grok.com", "name": "Grok"}], "_meta": {"agentVersion": VERSION, "defaultAuthMethodId": "cached_token" if signed_in() else None, "modelState": catalogue(MODELS[0][0])}} if GROK else
+             {"agentInfo": {"name": "Antigravity ACP Server", "version": VERSION}, "authMethods": [{"id": "oauth-personal", "name": "Continue with Google"}]}))
+    elif method == "session/new" or method in ("session/load", "session/resume"):
+        kept = None if method == "session/new" else Session.find(p.get("sessionId")); live = sessions.get(p.get("sessionId"))
+        if not signed_in(): out(id=i, error={"code": -32000, "message": "Authentication required"})
+        elif method != "session/new" and kept is None and live is None: out(id=i, error={"code": -32603, "message": "Path not found.", "data": {"code": "FS_NOT_FOUND"}} if GROK else {"code": -32002, "message": "Session not found: %s" % p.get("sessionId")})
+        else:
+            one = live or Session(p["cwd"], p.get("sessionId"), kept)
+            if method == "session/load":
+                for u in one.said: out(method="session/update", params={"sessionId": one.id, "update": u})
+            opened(one)
+    elif method == "session/list":
+        if not signed_in(): return out(id=i, error={"code": -32000, "message": "Authentication required"})
+        all = [(k, v) for k, v in Session.saved() if not p.get("cwd") or v["cwd"] == p["cwd"]]; at = int(p.get("cursor") or 0); end = at + 20
+        done(sessions=[{"sessionId": k, "cwd": v["cwd"], "title": v["title"], "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(v["updated"]))} for k, v in all[at:end]], **({"nextCursor": str(end)} if end < len(all) else {}))
+    elif method == "session/close": done()
+    elif method == "session/cancel":
+        if s: s.stop.set()
+    elif s is None and i is not None: out(id=i, error={"code": -32002 if "session" in p else -32601, "message": "Not found: %s" % method})
+    elif method == "session/prompt":
+        if s.open and not GROK:
+            s.joined.append("\n".join(b.get("text", "") for b in p["prompt"] if b["type"] == "text")); before, s.open[0] = s.open[0], i; return out(id=before, result={"stopReason": "end_turn"})
+        s.open.append(i); threading.Thread(target=turn, args=(s, i, p["prompt"]), daemon=True).start()
+    elif method == "session/set_config_option":
+        try: s.set(p["configId"], p["value"]); done(configOptions=s.options())
+        except StopIteration: out(id=i, error={"code": -32602, "message": "Unknown value: %s" % p["value"]})
+    elif method == "session/set_mode": s.mode = p["modeId"]; done(); s.tell("current_mode_update", currentModeId=s.mode)
+    elif i is not None: out(id=i, error={"code": -32601, "message": "Method not found: %s" % method})
+
+for line in sys.stdin:
+    try: m = json.loads(line)
+    except ValueError: continue
+    if "method" not in m:
+        if m.get("id") in answers: answers[m["id"]][1].update(m.get("result") or {}); answers[m["id"]][0].set()
+    else: serve(m)

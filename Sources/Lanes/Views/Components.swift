@@ -70,6 +70,8 @@ struct ActivityIndicator: View {
     let activity: ConversationActivity
     var isShell = false
     var size: CGFloat = 12
+    /// Whose work it is: Claude's shows its spark, another's an arc in its own colour.
+    var maker = Maker.claude
 
     var body: some View {
         mark
@@ -81,7 +83,7 @@ struct ActivityIndicator: View {
     @ViewBuilder private var mark: some View {
         switch activity {
         case .working:
-            Spinner(size: size - 1)
+            Spinner(size: size - 1, maker: maker)
         case .needsYou(let what):
             Image(systemName: what == "Has a question" ? "questionmark.circle.fill" : "hand.raised.fill")
                 .font(.system(size: size, weight: .semibold))
@@ -106,33 +108,38 @@ struct ActivityIndicator: View {
 /// Something is going on. Claude's own work shows its spark; anything else, a quiet arc that turns.
 struct Spinner: View {
     var size: CGFloat = 11
-    /// In grey: something else goes on, beside Claude's own work.
+    /// In grey: something else goes on, beside an agent's own work.
     var quiet = false
+    var maker = Maker.claude
     @Environment(\.self) private var environment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if !quiet {
+        let colour = quiet ? Theme.inkSecondary : maker.tint
+        if !quiet, maker == .claude {
             ClaudeSpark(size: size + 3)
         } else if reduceMotion {
-            Image(systemName: "ellipsis.circle").font(.system(size: size, weight: .semibold)).foregroundStyle(Theme.inkSecondary).help("Working")
+            Image(systemName: "ellipsis.circle").font(.system(size: size, weight: .semibold)).foregroundStyle(colour).help("Working")
         } else {
-            TurningArc(color: NSColor(Theme.inkSecondary.resolve(in: environment))).frame(width: size, height: size).help("Working")
+            TurningArc(color: NSColor(colour.resolve(in: environment))).frame(width: size, height: size).help("Working")
         }
     }
 }
 
 /// The arc, turned by Core Animation: macOS moves it, so Lanes itself does no work for it. (A
 /// SwiftUI animation that repeats for ever lays the whole window out again for every frame.)
-private struct TurningArc: NSViewRepresentable {
+struct TurningArc: NSViewRepresentable {
     let color: NSColor
+    /// Its width; nil: what suits its size.
+    var line: CGFloat?
 
     func makeNSView(context: Context) -> ArcView { ArcView() }
-    func updateNSView(_ view: ArcView, context: Context) { view.color = color }
+    func updateNSView(_ view: ArcView, context: Context) { (view.color, view.line) = (color, line) }
 
     final class ArcView: NSView {
         private let arc = CAShapeLayer()
         var color: NSColor = .controlAccentColor { didSet { arc.strokeColor = color.cgColor } }
+        var line: CGFloat?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -151,7 +158,7 @@ private struct TurningArc: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             arc.frame = bounds
-            arc.lineWidth = max(1.6, bounds.width / 6.5)
+            arc.lineWidth = line ?? max(1.6, bounds.width / 6.5)
             arc.path = CGPath(ellipseIn: bounds.insetBy(dx: arc.lineWidth / 2, dy: arc.lineWidth / 2), transform: nil)
             CATransaction.commit()
         }
@@ -540,7 +547,8 @@ struct PaneButtonStyle: ButtonStyle {
 
 extension View {
     /// A text field in Lanes' own shape: a soft fill, and a clearer edge while the cursor is in it.
-    func quietField() -> some View { modifier(QuietField()) }
+    /// `grows`: with the lines written in it.
+    func quietField(grows: Bool = false) -> some View { modifier(QuietField(grows: grows)) }
 
     /// What to write in an empty field, in Lanes' own ink: macOS draws a field's own prompt too pale to read.
     func prompt(_ words: String, shown: Bool) -> some View {
@@ -550,12 +558,72 @@ extension View {
     }
 }
 
+/// What scrolls sideways goes on past its start or its end.
+struct ScrollEnds: Equatable {
+    var before = false, after = false
+
+    init() {}
+
+    /// `content`: where all of it is, in the space of what's in view, which is `width` wide.
+    init(_ content: CGRect, in width: CGFloat) { (before, after) = (content.minX < -4, content.maxX > width + 4) }
+}
+
+extension View {
+    /// Fades out at the ends where it goes on out of sight.
+    func fading(_ more: ScrollEnds, before: CGFloat = 34, after: CGFloat = 46) -> some View {
+        mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(more.before ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: before)
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(more.after ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: after)
+            }
+        }
+    }
+}
+
+/// Scrolls sideways when it doesn't fit, and fades at the ends where it goes on.
+struct FadingRow<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var width: CGFloat = 0
+    @State private var more = ScrollEnds()
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content.onGeometryChange(for: ScrollEnds.self) { [width] in ScrollEnds($0.frame(in: .named("row")), in: width) } action: { more = $0 }
+        }
+        .coordinateSpace(.named("row")).fading(more, before: 24, after: 24)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// Scrolls up and down, and fades at the foot while there's more: what's cut off never looks like the end.
+struct FadingScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
+    @State private var goesOn = false
+
+    var body: some View {
+        ScrollView {
+            content.onGeometryChange(for: Bool.self) { [height] in $0.frame(in: .named("fading")).maxY > height + 4 } action: { goesOn = $0 }
+        }
+        .coordinateSpace(.named("fading"))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .mask {
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(goesOn ? 0.08 : 1)], startPoint: .top, endPoint: .bottom).frame(height: min(30, height * 0.35))
+            }
+        }
+    }
+}
+
 private struct QuietField: ViewModifier {
+    let grows: Bool
     @FocusState private var focused: Bool
 
     func body(content: Content) -> some View {
         content.textFieldStyle(.plain).font(.system(size: 13)).foregroundStyle(Theme.ink).focused($focused)
-            .padding(.horizontal, 10).frame(height: 30)
+            .padding(.horizontal, 10).padding(.vertical, grows ? 7 : 0).frame(minHeight: 30, maxHeight: grows ? nil : 30)
             .background(Theme.bubble, in: RoundedRectangle(cornerRadius: Theme.smallRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.smallRadius, style: .continuous)
                 .strokeBorder(Theme.inkTertiary, lineWidth: focused ? 1 : 0))
@@ -717,6 +785,9 @@ struct UsageLeftPill: View {
 extension String {
     /// "146 saved…" stays; "one…" becomes "One…".
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+
+    /// A program's own words among Lanes' sentences: with a full stop, when they end without one.
+    var asSentence: String { last.map { ".?!…".contains($0) } == false ? self + "." : self }
 }
 
 extension URL {

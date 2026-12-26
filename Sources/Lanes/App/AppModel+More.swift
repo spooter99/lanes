@@ -15,13 +15,26 @@ extension AppModel {
         let jobs = accounts.flatMap { account in
             (history[account.id]?.newestFirst ?? []).map { ($0, account.folder.url(home: home)) }
         }
-        guard !jobs.isEmpty else { return }
+        let chats = records.filter(\.isShared).map { (entry: entry($0), file: sharedChat($0.id).log.file) }
+        guard !jobs.isEmpty || !chats.isEmpty else { return }
         indexing = true
         Task.detached(priority: .background) { [weak self] in
+            // What was said with the other agents, from Lanes' own copy of it.
+            index.update(chats.compactMap { entry, file in
+                guard let info = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]), let date = info.contentModificationDate else { return nil }
+                var entry = entry
+                (entry.lastUsed, entry.size) = (date, info.fileSize ?? 0)
+                return (entry: entry, file: file)
+            }) { ChatLog(file: $0).load() }
             let files = jobs.compactMap { entry, folder in ClaudeSessionFiles.transcript(configFolder: folder, conversationId: entry.id).map { (entry: entry, file: $0) } }
             index.update(files)
             await self?.finishedIndexing()
         }
+    }
+
+    /// A conversation in Lanes' own list, as the lists of saved ones have them. Its id is Lanes' own.
+    func entry(_ record: SessionRecord) -> ConversationHistory.Entry {
+        .init(id: record.id.uuidString, title: title(of: record.id), folder: record.folder, lastUsed: lastActive(record), size: 0)
     }
 
     private func finishedIndexing() { indexing = false }
@@ -35,25 +48,36 @@ extension AppModel {
     }
 
     struct FoundConversation: Identifiable {
-        let id: String
-        let accountId: UUID
         let entry: ConversationHistory.Entry
+        let whose: Whose
+        /// Whose folder Claude Code keeps it in, when it's one of Claude's.
+        var account: UUID?
+        /// The one in Lanes' own list, when another agent has or had a part in it.
+        var record: UUID?
         let excerpt: String
-        let byPerson: Bool
+        var id: String { record?.uuidString ?? entry.id }
     }
 
-    /// Conversations where the words were said, in accounts Lanes still has.
+    /// Conversations where the words were said, with whichever agent, in accounts Lanes still has.
     func search(_ text: String) async -> [FoundConversation] {
         guard preferences.searchInside, let index = searchIndex else { return [] }
         let hits = await Task.detached(priority: .userInitiated) { index.search(text) }.value
-        return hits.compactMap { hit in
+        var seen = Set<String>()
+        return hits.compactMap { hit -> FoundConversation? in
+            if let record = records.first(where: { $0.isShared && ($0.id.uuidString == hit.conversation || $0.conversationId == hit.conversation) }) {
+                return whose(record).map { FoundConversation(entry: entry(record), whose: $0, record: record.id, excerpt: hit.excerpt) }
+            }
             for account in accounts {
-                if let entry = history[account.id]?.entries[hit.conversation] {
-                    return FoundConversation(id: hit.conversation, accountId: account.id, entry: entry, excerpt: hit.excerpt, byPerson: hit.byPerson)
-                }
+                if let entry = history[account.id]?.entries[hit.conversation] { return FoundConversation(entry: entry, whose: .account(account), account: account.id, excerpt: hit.excerpt) }
             }
             return nil
         }
+        // Claude's part and the others' are kept apart, and are one conversation.
+        .filter { seen.insert($0.id).inserted }
+    }
+
+    func open(_ found: FoundConversation) {
+        if let record = found.record { show(record) } else if let account = found.account { openEarlier(found.entry, accountId: account) }
     }
 
     // MARK: Schedules
@@ -61,7 +85,7 @@ extension AppModel {
     func loadSchedules() {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        schedules = (try? Data(contentsOf: paths.schedulesFile)).flatMap { try? decoder.decode([Schedule].self, from: $0) } ?? []
+        schedules = complete((try? Data(contentsOf: paths.schedulesFile)).flatMap { try? decoder.decode([Schedule].self, from: $0) } ?? [])
     }
 
     func setSchedule(_ schedule: Schedule) {
@@ -78,13 +102,14 @@ extension AppModel {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        keep { $0.keep(schedules) }
         do { try PrivateFile.write(encoder.encode(schedules), to: paths.schedulesFile) } catch { banner = "Lanes couldn't save the schedule: \(error.localizedDescription)" }
     }
 
     /// Starts what's due. The session opens like any other, and what's on screen stays there.
     func runSchedules() {
-        // Not before Claude Code has said whether its account is signed in: until then it stays due.
-        for schedule in schedules where schedule.isDue() && status(schedule.accountId).auth != nil {
+        // Not before its program has said whether it's signed in: until then it stays due.
+        for schedule in schedules where schedule.isDue() && (schedule.project.map(knowsAgent) ?? knowsWho(schedule)) {
             var ran = schedule
             ran.lastRun = Date()
             setSchedule(ran)
@@ -92,16 +117,22 @@ extension AppModel {
         }
     }
 
+    private func knowsWho(_ schedule: Schedule) -> Bool {
+        schedule.maker == .claude ? status(schedule.accountId).auth != nil : !preferences[schedule.maker].on || crew.status(schedule.maker).looked && !crew.status(schedule.maker).checking
+    }
+
     func runSchedule(_ schedule: Schedule) {
-        guard account(schedule.accountId) != nil, status(schedule.accountId).auth?.loggedIn == true else {
-            banner = "A scheduled session didn't start: its account isn't signed in."
+        if let project = schedule.project { runSchedule(schedule, in: project); return }
+        let maker = schedule.maker, folder = URL(fileURLWithPath: schedule.folder, isDirectory: true)
+        guard maker == .claude ? account(schedule.accountId) != nil && status(schedule.accountId).auth?.loggedIn == true : preferences[maker].on && crew.status(maker).isReady else {
+            banner = maker == .claude ? "A scheduled session didn't start: its account isn't signed in." : "A scheduled session didn't start: \(maker.name) isn't signed in, or isn't on this Mac."
             return
         }
-        let session = keepingTheScreen {
-            startSession(accountId: schedule.accountId, folder: URL(fileURLWithPath: schedule.folder, isDirectory: true), name: nil,
-                         message: schedule.message, ownCopy: schedule.ownCopy)
+        let started = keepingTheScreen {
+            maker == .claude ? startSession(accountId: schedule.accountId, folder: folder, name: nil, message: schedule.message, ownCopy: schedule.ownCopy)?.id
+                : startMaker(maker, folder: folder, message: schedule.message)?.id
         }
-        if let session { Notifier.shared.notify(title: "Scheduled session started", body: String(schedule.message.prefix(120)), session: session.id, sound: preferences.notifySound) }
+        if let started { Notifier.shared.notify(title: "Scheduled session started", body: String(schedule.message.prefix(120)), session: started, sound: preferences.notifySound) }
     }
 
     // MARK: Problems
@@ -110,7 +141,8 @@ extension AppModel {
     func problemReport() async -> String {
         let facts: [(String, String)] = [
             ("Accounts", "\(accounts.count), signed in \(accounts.filter { status($0.id).auth?.loggedIn == true }.count)"),
-            ("Conversations", "\(records.count), running \(runningClaudeSessions.count), terminals \(runningTerminals.count)"),
+            ("Other agents", Maker.others.compactMap { maker in crew.status(maker).program.map { "\(maker.program) \($0.version ?? "?")" } }.joined(separator: ", ")),
+            ("Conversations", "\(records.count), with other agents \(records.filter(\.isShared).count), running \(runningClaudeSessions.count), terminals \(runningTerminals.count)"),
             ("Look", "\(preferences.appearance.rawValue), \(preferences.palette.rawValue), chat \(preferences.openAsChat)"),
             ("Shell settings read", shellReadFailed ? "no" : "yes"),
             ("Sharing waits", "\(sharingWaiting.count)"),

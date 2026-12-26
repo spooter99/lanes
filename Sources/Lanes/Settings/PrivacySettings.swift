@@ -10,11 +10,12 @@ struct PrivacySettings: View {
     @State private var indexSize = 0
 
     private static let never = [
-        "Reads, copies or sends your passwords, sign-in codes or tokens. You sign in with Claude Code, in your browser.",
-        "Comes between Claude Code and Anthropic, or changes Claude Code.",
+        "Reads, copies or sends your passwords, sign-in codes or tokens. You sign in with each agent's own program, in your browser.",
+        "Comes between an agent and its maker, or changes its program.",
+        "Passes a conversation to another company by itself. You choose another agent, or let a project's agent hand out its work.",
         "Moves work from one account to another, or switches when one reaches its limit.",
         "Sends anything anywhere. No tracking and no crash reports.",
-        "Stops or changes a Claude session it didn't start.",
+        "Stops or changes a session it didn't start.",
     ]
 
     var body: some View {
@@ -35,6 +36,10 @@ struct PrivacySettings: View {
                 }
                 RowLine()
                 SettingRow(.saved) { EmptyView() }
+                RowLine()
+                SettingRow(.agentChats) { show(model.paths.chatsDirectory).disabled(!FileManager.default.fileExists(atPath: model.paths.chatsDirectory.path)) }
+                RowLine()
+                SettingRow(.projectFiles) { show(model.paths.projectsDirectory).disabled(!FileManager.default.fileExists(atPath: model.paths.projectsDirectory.path)) }
             }
             .buttonStyle(QuietButtonStyle(compact: true))
         }

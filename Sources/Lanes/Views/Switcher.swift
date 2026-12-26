@@ -32,7 +32,7 @@ final class Switcher {
 
     func step(_ by: Int, _ model: AppModel) {
         if ids.isEmpty {
-            let all = model.records.filter { model.account($0.accountId) != nil }.sorted { model.lastActive($0) > model.lastActive($1) }.map(\.id)
+            let all = model.records.filter { model.whose($0) != nil }.sorted { model.lastActive($0) > model.lastActive($1) }.map(\.id)
             let open = current(model)
             // Several panes: the others come right after this one.
             let order = used.order(all).filter { $0 != open }
@@ -92,14 +92,14 @@ private struct SwitcherList: View {
         VStack(spacing: 0) {
             ForEach(Array(switcher.ids.enumerated()), id: \.element) { index, id in
                 let record = model.record(id), mark = model.mark(id, record: record), on = index == switcher.at
-                let folder = record.map { URL(fileURLWithPath: $0.folder).folderName } ?? "", title = model.title(of: id)
+                let folder = record.map { model.placeName($0.folder) } ?? "", title = model.title(of: id)
                 HStack(spacing: 10) {
-                    if let account = record.flatMap({ model.account($0.accountId) }) { AccountDot(color: account.color, size: 7) }
+                    if let whose = model.whose(record) { WhoseSign(whose: whose).frame(width: model.makersShown.isEmpty ? nil : 12) }
                     if model.isTerminal(id) { Image(systemName: "apple.terminal").font(.system(size: 11)).foregroundStyle(Theme.inkTertiary) }
                     Text(title).foregroundStyle(Theme.ink).truncationMode(.tail)
                     if folder != title { Text(StartCopyMenu.short(folder)).foregroundStyle(Theme.inkTertiary).fixedSize() }
                     Spacer(minLength: 8)
-                    if mark != .none { MarkIcon(mark: mark) }
+                    if mark != .none { MarkIcon(mark: mark, maker: model.maker(of: id)) }
                 }
                 .font(.system(size: 13)).lineLimit(1)
                 .padding(.horizontal, 12).frame(height: 34)

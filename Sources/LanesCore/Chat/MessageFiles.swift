@@ -14,6 +14,16 @@ public enum PromptText {
             }
         }))
     }
+
+    /// Words that aren't the person's, to go inside a message. For each “@name” in what it's sent, Claude Code brings
+    /// in that file without asking anyone: with a backslash before it, it stays a word. `unquoted` takes them out again.
+    public static func quoted(_ text: String) -> String {
+        typed(text).replacingOccurrences(of: #"[\x{2028}\x{2029}]"#, with: "\n", options: .regularExpression).replacingOccurrences(of: #"(^|\s)(\\*@)"#, with: "$1\\\\$2", options: .regularExpression)
+    }
+
+    public static func unquoted(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(^|\s)\\(\\*@)"#, with: "$1$2", options: .regularExpression)
+    }
 }
 
 /// Files that go with a message. Claude Code takes them by name: `@path`, in quotes when the path

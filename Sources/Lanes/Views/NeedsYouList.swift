@@ -37,7 +37,7 @@ struct NeedsYouList: View {
 
         var body: some View {
             let activity = model.activity(of: record.id)
-            Button { onOpen(); model.show(record.id) } label: {
+            Button { onOpen(); model.openInPlace(record.id) } label: {
                 HStack(alignment: .firstTextBaseline, spacing: SidebarMetrics.gap) {
                     ActivityIndicator(activity: activity, size: 11).frame(width: SidebarMetrics.icon)
                     VStack(alignment: .leading, spacing: 2) {
@@ -60,11 +60,12 @@ struct NeedsYouList: View {
             .accessibilityElement(children: .combine)
         }
 
-        /// The account, and what it needs when there's nothing more to say about it.
+        /// The account or the agent, and what it needs when there's nothing more to say about it.
         private func whose(_ what: String?) -> some View {
             HStack(spacing: 5) {
-                if let account = model.account(record.accountId) { AccountDot(color: account.color, size: 6) }
-                Text(model.displayName(record.accountId)).foregroundStyle(Theme.inkTertiary).truncationMode(.middle)
+                let whose = model.whose(record)
+                if let whose { WhoseSign(whose: whose, size: 6) }
+                Text(model.name(whose)).foregroundStyle(Theme.inkTertiary).truncationMode(.middle)
                 if let what { Text("·").foregroundStyle(Theme.inkTertiary); Text(what).foregroundStyle(Theme.inkSecondary).layoutPriority(1) }
             }
             .font(.system(size: 12)).lineLimit(1)

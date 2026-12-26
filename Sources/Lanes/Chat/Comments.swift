@@ -130,14 +130,14 @@ private struct CommentBox: View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("", text: words, axis: .vertical).textFieldStyle(.plain).lineLimit(1...8)
                 .font(.system(size: 13)).foregroundStyle(Theme.ink).focused($focused)
-                .prompt("What should Claude do here?", shown: words.wrappedValue.isEmpty)
+                .prompt("What should change here?", shown: words.wrappedValue.isEmpty)
                 .onSubmit { chat.addComment() }
                 .onKeyPress(.escape) { chat.commenting = nil; return .handled }
             HStack(spacing: 4) {
                 Spacer(minLength: 0)
                 Button("Cancel") { chat.commenting = nil }.buttonStyle(PaneButtonStyle()).help("Leave it (Escape)")
                 Button(editing ? "Save" : "Comment") { chat.addComment() }.buttonStyle(QuietButtonStyle(compact: true)).disabled(empty && !editing)
-                    .help(editing ? "Save the comment (Return)" : "Add the comment (Return). They go to Claude together.")
+                    .help(editing ? "Save the comment (Return)" : "Add the comment (Return). They go together.")
             }
         }
         .padding(.leading, 12).padding(.trailing, 8).padding(.top, 10).padding(.bottom, 8)
@@ -159,7 +159,7 @@ struct CommentsBar: View {
         let count = chat.comments.count + (chat.commenting.map { $0.id == nil && !$0.words.allSatisfy(\.isWhitespace) } == true ? 1 : 0)
         if count > 0 {
             HStack(spacing: 4) {
-                Text(count == 1 ? "It goes to Claude as a message" : "They go to Claude as one message").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1)
+                Text(count == 1 ? "It goes to \(model.maker(of: chat.id).name) as a message" : "They go to \(model.maker(of: chat.id).name) as one message").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1)
                 Spacer(minLength: 8)
                 Button("Discard") { chat.comments = []; chat.commenting = nil }.buttonStyle(PaneButtonStyle()).help("Remove every comment")
                 Button(count == 1 ? "Send comment" : "Send \(count) comments") {

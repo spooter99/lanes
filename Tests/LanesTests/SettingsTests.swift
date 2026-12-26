@@ -14,6 +14,7 @@ struct SettingsTests {
         #expect(first("badge") == Setting.badge.title)
         #expect(first("same brain") == Setting.mainFolder.title)
         #expect(first("telemetry") == Setting.never.title)
+        #expect(first("openai") == Setting.useCodex.title && first("antigravity") == Setting.useGemini.title && first("grok") == Setting.useGrok.title)
         #expect(first("sidebar") == "Show or hide the sidebar")
         #expect(first("mcp") != nil && first("xyzzy") == nil && first("  ") == nil)
         // One account's own come once for each.
@@ -22,11 +23,11 @@ struct SettingsTests {
     }
 
     @Test func everySettingFindsItselfAndIsListedOnce() {
-        let all = Setting.ofLanes + Setting.ofClaude + Shortcut.all.map(\.setting)
+        let all = Setting.ofLanes + Setting.ofAgents + Setting.ofClaude + Shortcut.all.map(\.setting)
         #expect(Set(all.map(\.id)).count == all.count)
         for setting in all { #expect(Setting.find(setting.title, accounts: []).contains(setting), "\(setting.title)") }
         #expect(Set(all.map(\.part)) == Set(SettingsPart.allCases))
-        #expect(Set(SettingsPart.lanes + SettingsPart.claudeCode + [.accounts]) == Set(SettingsPart.allCases))
+        #expect(Set(SettingsPart.lanes + SettingsPart.claudeCode + SettingsPart.others + [.accounts]) == Set(SettingsPart.allCases))
     }
 
     @Test func leavingSettingsShowsWhatWasAskedFor() async throws {
@@ -45,6 +46,7 @@ struct SettingsTests {
     @Test func notificationsSayWhatWaitsAndWhatFinished() async throws {
         let home = try TestHome()
         var said: [String] = []
+        try await nobodyListens()
         Notifier.shared.instead = { title, body in if title == "Notes" { said.append(body) } }
         defer { Notifier.shared.instead = nil }
         let model = await home.open { $0.notifyWaiting = false }

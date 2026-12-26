@@ -40,6 +40,8 @@ final class TerminalSession: Identifiable {
     let accountId: UUID
     var name: String
     let folder: URL
+    /// Someone signs in here: a pasted code can be in it, so no debug aid ever logs or pictures it.
+    let isSignIn: Bool
     var runState: RunState = .notStarted
     var programStatus: ProgramStatus?
     var title: String = ""
@@ -75,8 +77,9 @@ final class TerminalSession: Identifiable {
     /// - Parameter reusing: the terminal of a program that ended in this pane, so the new one
     ///   carries on below its output (a shell after Claude Code quits).
     init(id: UUID = UUID(), kind: Kind, accountId: UUID, name: String, folder: URL, preferences: Preferences,
-         reusing: LanesTerminalView? = nil) {
+         reusing: LanesTerminalView? = nil, signsIn: Bool = false) {
         self.id = id
+        isSignIn = signsIn || kind == .signIn
         self.kind = kind
         self.accountId = accountId
         self.name = name
@@ -94,7 +97,7 @@ final class TerminalSession: Identifiable {
             self.onOpenLink?(self, link)
         }
         // Never for sign-ins: the output there can include a pasted sign-in code.
-        if kind != .signIn, reusing == nil, let logDir = DebugSupport.shared.hostLogDirectory {
+        if !isSignIn, reusing == nil, let logDir = DebugSupport.shared.hostLogDirectory {
             let dir = URL(fileURLWithPath: logDir).appendingPathComponent(id.uuidString).path
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             terminal.setHostLogging(directory: dir)
@@ -240,6 +243,20 @@ final class TerminalSession: Identifiable {
 
 /// Text from a program shown outside its terminal: no control or direction-override characters.
 enum TextSafety {
+    /// What the person is asked to allow, with every character that hides or turns text round shown by its number
+    /// ("⟨202E⟩"): a command has to read as what it is.
+    static func shown(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: isUnseen) else { return text }
+        return text.unicodeScalars.reduce(into: "") { out, scalar in
+            if isUnseen(scalar) { out += "⟨" + String(scalar.value, radix: 16, uppercase: true) + "⟩" } else { out.unicodeScalars.append(scalar) }
+        }
+    }
+
+    private static func isUnseen(_ scalar: Unicode.Scalar) -> Bool {
+        // The joiners that Persian, Hindi and emoji are written with stay.
+        scalar != "\n" && scalar != "\t" && scalar != "\u{200C}" && scalar != "\u{200D}" && CharacterSet.controlCharacters.contains(scalar)
+    }
+
     static func clean(_ text: String) -> String {
         let banned = CharacterSet.controlCharacters
             .union(CharacterSet(charactersIn: "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{200E}\u{200F}"))

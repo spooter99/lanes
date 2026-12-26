@@ -52,7 +52,16 @@ final class TestHome {
 }
 
 /// GitHub's Macs have three cores and run every test at once: what takes a second here can take ten there.
-let patience = ProcessInfo.processInfo.environment["CI"] == nil ? 1.0 : 8
+/// So can it on a Mac that's busy with other builds.
+let patience: Double = {
+    guard ProcessInfo.processInfo.environment["CI"] == nil else { return 8 }
+    var load = [0.0]
+    return getloadavg(&load, 1) == 1 && load[0] > 1.5 * Double(ProcessInfo.processInfo.activeProcessorCount) ? 4 : 1
+}()
+
+/// What Lanes would tell the person can be heard by one test at a time.
+@MainActor
+func nobodyListens() async throws { try await wait("the other test to stop listening", seconds: 40) { Notifier.shared.instead == nil } }
 
 @MainActor
 func wait(_ what: String, seconds: Double = 8, _ done: () -> Bool) async throws {
@@ -61,6 +70,17 @@ func wait(_ what: String, seconds: Double = 8, _ done: () -> Bool) async throws 
         guard Date() < end else { Issue.record("waited too long: \(what)"); throw CancellationError() }
         try await Task.sleep(nanoseconds: 40_000_000)
     }
+}
+
+/// A key on Claude Code's own screen. On a busy Mac that can be drawn before it listens: then the key is pressed again.
+@MainActor
+func press(_ key: String, in model: AppModel, _ id: UUID, until what: String, _ done: () -> Bool) async throws {
+    for _ in 0..<5 {
+        model.terminals[id]?.terminal.send(txt: key)
+        for _ in 0..<100 where !done() { try await Task.sleep(nanoseconds: 40_000_000) }
+        if done() { return }
+    }
+    try await wait(what, done)
 }
 
 @MainActor
@@ -85,6 +105,19 @@ func answered(_ model: AppModel, _ id: UUID, _ count: Int, seconds: Double = 8) 
 @Suite("The app, from start to quit")
 @MainActor
 struct AppModelTests {
+    /// Lanes ended before anything was said in it. It has only just opened again, and doesn't know that yet.
+    @Test func oneThatWasNeverSavedStartsInsteadOfFailingToResume() async throws {
+        let home = try TestHome(), model = await home.open(), account = try await home.account(in: model)
+        let record = SessionRecord(accountId: account, name: "app", folder: home.project.path, conversationId: UUID().uuidString.lowercased(), remoteControl: false, browserControl: false, running: true)
+        model.addRecord(record)
+        #expect(!model.isEmpty(record))
+        model.sendMessage("Make a page", to: record.id)
+        try await answered(model, record.id, 2)
+        #expect(model.banner == nil && model.records.count == 1)
+        model.prepareToQuit()
+        await model.finishQuitting(limit: 5)
+    }
+
     @Test func aConversationFromFirstMessageToQuitAndBack() async throws {
         let home = try TestHome()
         let model = await home.open()
@@ -360,6 +393,21 @@ struct AppModelTests {
         #expect(!model.looksOften(account) && !model.looksOften(other))
         model.show(terminal.id)
         #expect(model.looksOften(account) && !model.looksOften(other))
+        // Never so rarely that what's on screen would be out of date, and hardly at all while nobody sees it.
+        #expect(await model.refreshSessions(account))
+        let now = Date(), later = now.addingTimeInterval(60)
+        #expect(model.asksAgain(account, isSeen: true, now: later) == 15 && model.asksAgain(account, isSeen: false, now: later) == 240 && model.asksAgain(other, isSeen: true, now: later) == 60)
+        // Something ended there: that's known sooner, whoever looks.
+        model.stop(terminal.id)
+        try await wait("it ended") { !model.isRunning(terminal.id) }
+        let claude = try #require(model.startSession(accountId: account, folder: home.project, remoteControl: false))
+        model.stop(claude.id)
+        try await wait("Claude ended") { !claude.isRunning }
+        // Unless it was asked since, as it may have been just now.
+        model.statuses[account]?.agentsCheckedAt = now
+        #expect(model.asksAgain(account, isSeen: true) == 5 && model.asksAgain(account, isSeen: false) == 60)
+        model.openPage(.home)
+        #expect(model.asksAgain(account, isSeen: true) == 18)
         model.prepareToQuit()
         await model.finishQuitting(limit: 5)
     }
@@ -562,4 +610,9 @@ struct AppModelTests {
         #expect(home.contents(folder) != accountBefore)
         again.prepareToQuit()
     }
+}
+
+extension Process {
+    /// Not `waitUntilExit`: for a program that ends quickly it can wait for ever, and all the other tests with it.
+    func waitForEnd() { while isRunning { usleep(2_000) } }
 }

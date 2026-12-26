@@ -129,9 +129,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let kept = MainActor.assumeIsolated { model.runningClaudeSessions.filter(\.isKept).count }
         let running = MainActor.assumeIsolated { model.runningClaudeSessions.count } - kept
         let terminals = MainActor.assumeIsolated { model.runningTerminals.count }
-        if running + terminals > 0 && !systemIsEndingSession {
+        // Another maker's agent picks up where it was by itself, so only its work under way is worth asking about.
+        let agents = MainActor.assumeIsolated { let working = Set(model.agentsWorking.map(\.maker)); return Maker.others.filter(working.contains) }
+        if running + terminals + agents.count > 0 && !systemIsEndingSession {
             let alert = NSAlert()
-            let (message, information) = Self.quitQuestion(sessions: running, terminals: terminals)
+            let (message, information) = Self.quitQuestion(sessions: running, terminals: terminals, agents: agents)
             alert.messageText = message
             alert.informativeText = information
             alert.addButton(withTitle: "Quit")
@@ -149,8 +151,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    /// What quitting asks, for the conversations and terminals that are running.
-    static func quitQuestion(sessions: Int, terminals: Int) -> (message: String, information: String) {
+    /// What quitting asks, for the conversations and terminals that are running, and the other agents at work.
+    static func quitQuestion(sessions: Int, terminals: Int, agents: [Maker] = []) -> (message: String, information: String) {
+        guard !agents.isEmpty else { return quitQuestion(sessions: sessions, terminals: terminals) }
+        let names = agents.map(\.name).formatted(.list(type: .and).locale(Locale(identifier: "en"))), one = agents.count == 1
+        let stops = "\(one ? "stops" : "stop") in the middle, and \(one ? "goes" : "go") on from there when you write again."
+        guard sessions + terminals > 0 else {
+            return ("Quit Lanes while \(names) \(one ? "is" : "are") working?", "\(one ? "It" : "They") \(stops) Closing the window instead keeps \(one ? "it" : "them") working.")
+        }
+        let rest = quitQuestion(sessions: sessions, terminals: terminals)
+        return (rest.message, "\(names) \(one ? "is" : "are") working too: \(one ? "it" : "they") \(stops)\n\n\(rest.information)")
+    }
+
+    private static func quitQuestion(sessions: Int, terminals: Int) -> (message: String, information: String) {
         let sessionText = sessions == 1 ? "1 session" : "\(sessions) sessions"
         let terminalText = terminals == 1 ? "1 terminal" : "\(terminals) terminals"
         if terminals == 0 {
@@ -208,6 +221,9 @@ struct LanesCommands: Commands {
                 openWindow(id: "main")
             }
             .keyboardShortcut("n", modifiers: [.command])
+            Button("New Project…") { model.makeProject() }.keyboardShortcut("n", modifiers: [.command, .option])
+            Button("New Chat in This Project") { if let project = model.shownProject { model.newChat(in: project.id) } }
+                .keyboardShortcut("n", modifiers: [.command, .control]).disabled(model.shownProject.map { $0.paused || $0.archived } ?? true)
             Button("Add Account…") {
                 model.pendingAddAccount = true
                 openWindow(id: "main")
@@ -246,6 +262,12 @@ struct LanesCommands: Commands {
                 .keyboardShortcut("k", modifiers: [.command])
             Button("Next That Needs You") { model.openNextWaiting() }
                 .keyboardShortcut("j", modifiers: [.command])
+            Button("Projects") { openWindow(id: "main"); model.openPage(.projects) }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+            Button("In This Chat") { model.toggleInside() }
+                .keyboardShortcut("i", modifiers: [.command, .option]).disabled(model.focusedSession == nil)
+            Button("Project Overview") { if let project = model.shownProject { model.host(of: project).toggleOverview() } }
+                .keyboardShortcut("o", modifiers: [.command, .option]).disabled(model.shownProject == nil)
             Button("Previous Conversation") { model.openNeighbour(-1) }
                 .keyboardShortcut(.upArrow, modifiers: [.command, .option])
             Button("Next Conversation") { model.openNeighbour(1) }
@@ -263,6 +285,10 @@ struct LanesCommands: Commands {
                 .keyboardShortcut("i", modifiers: [.command])
             Button("Switch Between Chat and Terminal") { if let id = model.focusedSession { model.toggleChat(id) } }
                 .keyboardShortcut("t", modifiers: [.command, .option]).disabled(model.settingsPart != nil)
+            Button("Choose the Agent and Model…") { if let id = model.focusedSession { model.chooseAgent(id) } }
+                .keyboardShortcut("m", modifiers: [.command, .option]).disabled(model.settingsPart != nil)
+            Button("Compare Results") { if let run = model.togetherShown { if model.together.comparing == run.id { model.showTogether(run.id) } else { model.compare(run.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .control]).disabled(model.settingsPart != nil || model.togetherShown == nil)
             Button("Ask on the Side…") { if let id = model.focusedSession, model.showsChat(id) { model.askOnTheSide("", in: id) } }
                 .keyboardShortcut(";", modifiers: [.command])
             Divider()
@@ -277,24 +303,29 @@ struct LanesCommands: Commands {
     }
 }
 
-/// The menu-bar icon: three lanes, drawn as a template image so it follows the menu bar's colour.
+/// The menu bar's icon: the app's own, in one colour, as a template image so it follows the menu bar's.
+/// Three lanes round one window, on whole points so it's sharp on every display.
 enum MenuBarIcon {
     static let image: NSImage = {
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-            let path = NSBezierPath()
-            let bottom: CGFloat = 2.5, top: CGFloat = 15.5
-            let bottomEdges: [CGFloat] = [2, 6.6, 11.4, 16]
-            let topEdges: [CGFloat] = [7.4, 8.8, 9.2, 10.6]
-            for i in 0..<3 {
-                let gapB: CGFloat = 0.7, gapT: CGFloat = 0.25
-                path.move(to: NSPoint(x: bottomEdges[i] + gapB, y: bottom))
-                path.line(to: NSPoint(x: bottomEdges[i + 1] - gapB, y: bottom))
-                path.line(to: NSPoint(x: topEdges[i + 1] - gapT, y: top))
-                path.line(to: NSPoint(x: topEdges[i] + gapT, y: top))
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            /// Everything above and right of a line that comes down, turns and goes off to the right.
+            func inside(_ edge: CGFloat, _ radius: CGFloat) -> NSBezierPath {
+                let path = NSBezierPath(), far: CGFloat = 40
+                path.move(to: NSPoint(x: edge, y: far))
+                path.appendArc(from: NSPoint(x: edge, y: edge), to: NSPoint(x: far, y: edge), radius: radius)
+                path.line(to: NSPoint(x: far, y: edge))
+                path.line(to: NSPoint(x: far, y: far))
                 path.close()
+                return path
             }
+            NSBezierPath(cgPath: RoundedRectangle(cornerRadius: 4, style: .continuous).path(in: CGRect(x: 1, y: 1, width: 16, height: 16)).cgPath).addClip()
             NSColor.black.setFill()
-            path.fill()
+            for (from, to) in [(inside(-20, 1), inside(4, 7.5)), (inside(5, 6.5), inside(7, 4.5)), (inside(8, 3.5), inside(10, 1.8))] {
+                from.append(to)
+                from.windingRule = .evenOdd
+                from.fill()
+            }
+            inside(11, 1).fill()
             return true
         }
         image.isTemplate = true

@@ -35,7 +35,9 @@ import LanesCore
 ///                              select session=Demo [beside=1]   (beside: open it next to the others)
 ///                              sidebar shown=0|1 | fillPane session=Demo | ownWindow session=Demo | banner text=…
 ///                              away window=closed|hidden|back   (nobody can see it)
-///                              stress seconds=50 [seed=1]   (everything changing at once: DebugStress.swift)
+///                              stress seconds=50 [seed=1] | stressCheck   (everything changing at once, and whether all that was said is there: DebugStress.swift)
+///                              quit   (as the menu does, without asking)
+///                              pulse, timed, models times=…, churn   (how light Lanes is: DebugPulse.swift)
 ///                              click, pick, hover, drag, key, hit, access, use, page, window, real   (the mouse, what VoiceOver reads, true pictures: DebugMouse.swift)
 ///                              pref settingsSharing=1|0
 ///                              pref mainFolder=/path|standard   (a refused folder shows in the banner)
@@ -119,6 +121,8 @@ final class DebugDriver {
         case .schedules: selection = "schedules"
         case .remote: selection = "remote"
         case .history: selection = "history"
+        case .projects: selection = "projects"
+        case .project(let id): selection = "project:\(model.project(id)?.name ?? "?")"
         case .account(let id): selection = "account:\(model.account(id)?.name ?? "?")"
         }
         let state: [String: Any] = [
@@ -138,7 +142,7 @@ final class DebugDriver {
         // Terminal text only with its own opt-in, and never for sign-ins (a pasted code could be there).
         guard environment["LANES_DEBUG_TERMINAL_TEXT"] == "1" else { return }
         let dir = URL(fileURLWithPath: file).deletingLastPathComponent()
-        for session in model.terminals.values where session.kind != .signIn {
+        for session in model.terminals.values where !session.isSignIn {
             session.terminal.selectAll()
             let text = session.terminal.getSelection() ?? ""
             session.terminal.selectNone()
@@ -299,8 +303,9 @@ final class DebugDriver {
         let account = args["account"].flatMap { name in
             model.accounts.first { $0.name == name || model.displayName($0) == name }
         }
-        let session = args["session"].flatMap { name in model.terminals.values.first { $0.name == name } }
-        let recordId = args["session"].flatMap { name in model.records.first { $0.name == name }?.id }
+        // By the name it was given, its folder's, or its id.
+        let recordId = args["session"].flatMap { name in (model.records.first { $0.customTitle == name || $0.id.uuidString == name } ?? model.records.first { $0.name == name })?.id }
+        let session = recordId.flatMap { model.terminals[$0] } ?? args["session"].flatMap { name in model.terminals.values.first { $0.name == name } }
         switch verb {
         case "addAccount":
             let name = args["name"] ?? "Test"
@@ -324,7 +329,7 @@ final class DebugDriver {
         case "removeAccount":
             if let account { Task { await model.removeAccount(account, signOutAndTrash: false) } }
         case "newSessionPage":
-            model.openNewSession(accountId: account?.id, earlier: args["earlier"] == "1",
+            model.openNewSession(accountId: account?.id ?? args["maker"].flatMap(Mention.maker(named:))?.lane, earlier: args["earlier"] == "1",
                                  kind: args["terminal"] == "1" ? .terminal : .claude)
         case "newSession":
             guard let account, let path = args["folder"] else { return }
@@ -479,8 +484,9 @@ final class DebugDriver {
             scroll.contentView.scroll(to: NSPoint(x: 0, y: min(most, max(0, y))))
             scroll.reflectScrolledClipView(scroll.contentView)
         case "palette":
-            model.paletteText = args["text"] ?? ""
-            model.showPalette = true
+            // off=1 closes it: its Escape needs a window that has the keyboard.
+            model.showPalette = false
+            if args["off"] != "1" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { model.paletteText = args["text"] ?? ""; model.showPalette = true } }
         case "schedules": model.openPage(.schedules)
         case "remote":
             // The page of other computers; link=… [name=…] saves a session for the account.
@@ -489,18 +495,20 @@ final class DebugDriver {
         case "settings":
             // Settings, over the main window: part=… (SettingsPart), or one account's; part=none closes it.
             if args["part"] == "none" { model.settingsPart = nil } else if let account, ["accounts", nil].contains(args["part"]) { model.openSettings(account: account.id) } else { model.openSettings(args["part"].flatMap(SettingsPart.init)) }
-        case "history": model.openPage(.history(account?.id))
+        case "history": model.openPage(.history(account?.id ?? args["maker"].flatMap(Mention.maker(named:))?.lane))
         case "claudeScope": model.claudeScope = account?.id
         case "chatToggle":
             if let id = recordId { model.toggleChat(id) }
         case "window":
-            // Pictures only: show=addAccount [more=1] | editAccount account=… | signIn account=…
+            // Pictures only: show=addAccount [more=1] | editAccount account=… | signIn account=… | menuBar | schedule maker=…
             // in a plain window of its own (sheets are never pictured). Alone, it closes that window.
             sample?.close()
             sample = nil
             let page: AnyView? = switch args["show"] {
             case "addAccount": AnyView(AddAccountSheet(showMore: args["more"] == "1"))
             case "editAccount": account.map { AnyView(EditAccountSheet(account: $0)) }
+            case "schedule": AnyView(ScheduleSheet(schedule: Schedule(accountId: args["maker"].flatMap(Mention.maker(named:))?.lane ?? account?.id ?? UUID(), folder: args["folder"] ?? "/", message: args["text"] ?? "")))
+            case "menuBar": AnyView(MenuBarView().fixedSize())
             // Once its terminal has closed: a sign-in's terminal is never drawn.
             case "signIn": account.map { AnyView(SignInSheet(accountId: $0.id, sessionId: UUID())) }
             default: nil
@@ -530,10 +538,11 @@ final class DebugDriver {
         case "away":
             // window=closed | window=hidden | window=back: what Lanes does while nobody can see it.
             let main = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+            NSApplication.seenAnyway = environment["LANES_DEBUG_OFFSCREEN"] == "1" && args["window"] == "back"
             switch args["window"] { case "closed": main?.performClose(nil); case "hidden": NSApp.hide(nil); default: NSApp.unhideWithoutActivation(); model.openMainWindow?() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 let seen = NSApp.windows.filter { $0.occlusionState.contains(.visible) }.map { String(describing: type(of: $0)) }
-                log.notice("Away: the app counts as visible \(NSApp.occlusionState.contains(.visible)), windows \(seen, privacy: .public), main visible \(main?.isVisible == true)")
+                log.notice("Away: the app counts as visible \(NSApp.isSeen), windows \(seen, privacy: .public), main visible \(main?.isVisible == true)")
             }
         case "sidebar":
             model.sidebarShown = args["shown"] != "0"
@@ -544,7 +553,14 @@ final class DebugDriver {
         case "banner":
             model.banner = args["text"]
         case "stress":
-            DebugStress.run(args, model: model, log: environment["LANES_DEBUG_STATE_FILE"])
+            DebugStress.run(args, model: model, log: environment["LANES_DEBUG_STATE_FILE"] ?? environment["LANES_DEBUG_ACTION_FILE"])
+        case "stressCheck":
+            guard let folder = (environment["LANES_DEBUG_STATE_FILE"] ?? environment["LANES_DEBUG_ACTION_FILE"]).map({ URL(fileURLWithPath: $0).deletingLastPathComponent() }) else { return }
+            StressAgents.begin(in: folder)
+            Task { try? (await StressAgents.check(model) + "\n").write(to: folder.appendingPathComponent("check.txt"), atomically: true, encoding: .utf8) }
+        case "quit":
+            model.prepareToQuit()
+            Task { await model.finishQuitting(limit: 10); exit(0) }
         case "click", "pick", "hover", "drag", "key", "hit", "access", "use", "page", "windows", "real":
             DebugMouse.run(verb, args, log: environment["LANES_DEBUG_STATE_FILE"])
         case "type":
@@ -553,7 +569,11 @@ final class DebugDriver {
                 .replacingOccurrences(of: "\\e", with: "\u{1b}").replacingOccurrences(of: "\\t", with: "\t")
             session.terminal.send(txt: decoded)
         default:
+            if DebugPulse.run(verb, args, id: session?.id ?? recordId, model: model, file: environment["LANES_DEBUG_ACTION_FILE"]) { return }
+            if ProjectsDebug.run(verb, args, model: model) { return }
             if SessionsDebug.run(verb, args, id: session?.id ?? recordId, model: model, folder: environment["LANES_DEBUG_SNAPSHOT_DIR"]) { return }
+            if MakersDebug.run(verb, args, id: session?.id ?? recordId, model: model) { return }
+            if LeadDebug.run(verb, args, model: model) { return }
             log.notice("Unknown debug action")
         }
     }

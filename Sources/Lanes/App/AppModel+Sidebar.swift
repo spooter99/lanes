@@ -34,27 +34,34 @@ extension AppModel {
     /// Conversations, terminals and Lanes' own open shells, grouped and ordered as the person chose.
     var sidebarGroups: [ConversationGroup] {
         let how = preferences.sidebar
-        var all = records.filter { account($0.accountId) != nil }.map { record in
+        // Several that began at once keep the order they were chosen in: saved dates have no parts of a second.
+        let seats = Dictionary(together.runs.flatMap { run in run.seats.enumerated().map { ($1.id, run.made.addingTimeInterval(Double($0) / 1000)) } }) { first, _ in first }
+        var all = records.filter { (account($0.accountId) != nil || Maker(lane: $0.accountId) != nil) && !showsUnderProject($0) }.map { record in
             ListedConversation(id: record.id, accountId: record.accountId, folder: record.folder, title: how.sorting == .name ? title(of: record.id) : "",
-                               lastActive: orderDates[record.id] ?? record.lastStartedAt, created: record.createdAt, pinned: record.pinned,
-                               running: terminals[record.id]?.isRunning == true)
+                               lastActive: orderDates[record.id] ?? record.lastStartedAt, created: seats[record.id] ?? record.createdAt, pinned: record.pinned,
+                               running: isRunning(record.id), beside: record.beside, together: record.together)
         }
-        all += terminals.values.filter { $0.kind == .shell && account($0.accountId) != nil }.map { shell in
+        all += terminals.values.filter { $0.kind == .shell && (account($0.accountId) != nil || Maker(lane: $0.accountId) != nil) }.map { shell in
             ListedConversation(id: shell.id, accountId: shell.accountId, folder: shell.folder.path, title: shell.name, lastActive: .distantPast, created: .distantPast,
                                running: shell.isRunning, isShell: true)
         }
-        return how.groups(all, accounts: accounts.map(\.id))
+        // An agent has a lane once it has something of its own there; until then it's in the model menu and on the start page.
+        let lanes = makersShown.compactMap(\.lane).filter { lane in all.contains { $0.accountId == lane && !$0.pinned } }
+        // What's beside another agent's conversation stands there, and a lane with nothing else in it isn't one.
+        return how.groups(all, accounts: accounts.map(\.id) + lanes).filter { group in
+            if case .account(let id) = group.kind, lanes.contains(id) { !group.ids.isEmpty } else { true }
+        }
     }
 
     /// Every conversation in the sidebar's order, folded ones too.
-    var sidebarOrder: [UUID] { sidebarGroups.flatMap(\.ids) }
+    var sidebarOrder: [UUID] { projectsInSidebar.flatMap { [row(of: $0)] + listedChats(in: $0).map(\.id) } + sidebarGroups.flatMap(\.ids) }
 
     /// The conversation above or below the open one (⌥⌘↑ and ⌥⌘↓).
     func openNeighbour(_ step: Int) {
         let rows = sidebarOrder
         guard !rows.isEmpty else { return }
-        let next = (focusedSession.flatMap(rows.firstIndex)).map { $0 + step } ?? (step > 0 ? 0 : rows.count - 1)
-        if rows.indices.contains(next) { show(rows[next]) }
+        let next = ((focusedSession ?? shownProject?.id).flatMap(rows.firstIndex)).map { $0 + step } ?? (step > 0 ? 0 : rows.count - 1)
+        if rows.indices.contains(next) { openRow(rows[next]) }
     }
 
     func mark(_ id: UUID) -> ConversationMark { mark(id, record: record(id)) }
@@ -67,6 +74,7 @@ extension AppModel {
         case .unseen, .idle, .stopped: break
         }
         if session?.startFailure != nil || session?.programStatus?.state == "error" || endedOnError(session) { return .failed }
+        if record?.maker != .claude, let made = crew.sessions[id], made.failed || !made.isOpen && made.problem != nil { return .failed }
         // Finished unseen, and stopped or asleep since: still not looked at.
         if unseen.contains(id) { return .finished }
         if record?.unread == true { return .unread }
@@ -121,35 +129,35 @@ extension AppModel {
     /// Asks where, then writes the conversation there as Markdown, from Claude Code's own file of it.
     func saveAsMarkdown(_ id: UUID) {
         guard let record = record(id) else { return }
-        saveAsMarkdown(title: title(of: id), folder: record.folder) { [weak self] in await self?.conversationFile(id) }
+        saveAsMarkdown(title: title(of: id), folder: record.folder) { [weak self] in await self?.allItems(id) ?? [] }
     }
 
     func saveAsMarkdown(_ entry: ConversationHistory.Entry, accountId: UUID) {
         guard let account = account(accountId) else { return }
         let folder = account.folder.url(home: paths.home)
         saveAsMarkdown(title: entry.title, folder: entry.folder) {
-            await Task.detached { ClaudeSessionFiles.transcript(configFolder: folder, conversationId: entry.id) }.value
+            await Task.detached { ClaudeSessionFiles.transcript(configFolder: folder, conversationId: entry.id).map { ChatTranscript().updated(from: $0).items } ?? [] }.value
         }
     }
 
-    private func saveAsMarkdown(title: String, folder: String, find: @escaping @MainActor () async -> URL?) {
+    private func saveAsMarkdown(title: String, folder: String, items: @escaping @MainActor () async -> [ChatItem]) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = ConversationExport.fileName(for: title)
         if let type = UTType(filenameExtension: "md") { panel.allowedContentTypes = [type] }
-        panel.message = "What was said and what Claude did, as a Markdown document"
+        panel.message = "What was said and done, as a Markdown document"
         guard panel.runModal() == .OK, let place = panel.url else { return }
-        Task { await writeMarkdown(title: title, folder: folder, to: place, find: find) }
+        Task { await writeMarkdown(title: title, folder: folder, to: place, items: items) }
     }
 
     /// The writing itself, away from the main thread: a long conversation takes a moment to read.
-    func writeMarkdown(title: String, folder: String, to place: URL, find: @MainActor () async -> URL?) async {
-        guard let file = await find() else {
+    func writeMarkdown(title: String, folder: String, to place: URL, items: @MainActor () async -> [ChatItem]) async {
+        let items = await items()
+        guard !items.isEmpty else {
             banner = "“\(title)” has nothing saved to put in a document."
             return
         }
         let shown = paths.displayPath(folder)
         let problem = await Task.detached { () -> String? in
-            let items = ChatTranscript().updated(from: file).items
             do { try Data(ConversationExport.markdown(items, title: title, folder: folder, place: shown).utf8).write(to: place, options: .atomic) } catch { return error.localizedDescription }
             return nil
         }.value

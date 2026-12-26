@@ -13,9 +13,10 @@ ENV := source scripts/env.sh &&
 build:
 	@$(ENV) swift build
 
-# One after another on GitHub: its Macs have three cores, and the app's tests start dozens of programs at once.
+# On GitHub, whose Macs have three cores, the app's tests run one after another: they start dozens of programs at once.
 test:
-	@$(ENV) swift build --build-tests && (python3 Tests/keeper/test_keeper.py "$$(swift build --show-bin-path)/lanes-keeper" & keeper=$$!; swift test --skip-build $${CI:+--no-parallel} && wait $$keeper)
+	@$(ENV) swift build --build-tests && (python3 Tests/keeper/test_keeper.py "$$(swift build --show-bin-path)/lanes-keeper" & keeper=$$!; \
+	if [ -z "$$CI" ]; then swift test --skip-build; else swift test --skip-build --skip LanesTests && swift test --skip-build --no-parallel --filter LanesTests; fi && wait $$keeper)
 
 app:
 	@scripts/build-app.sh

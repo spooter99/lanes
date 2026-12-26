@@ -1,17 +1,24 @@
 # Installing Lanes
 
-Lanes runs Claude Code for each of your Claude accounts side by side, each in its own colour. It uses Anthropic's official Claude Code program, and it isn't made by Anthropic.
+Lanes puts your coding agents in one window: Claude, for one account or several, and Codex, Grok and Gemini. Each runs as its maker's own program, signed in by you. Lanes isn't made by any of these companies.
 
 ## What you need
 
 - A Mac with macOS 14 (Sonoma) or later.
-- A Claude plan that includes Claude Code and Remote Control: Pro, Max, Ultra, Team or Enterprise. On Team and Enterprise, an Owner has to turn Remote Control on.
-- Claude Code itself. If it isn't installed, Lanes shows Anthropic's install command and can run it for you.
-- Only your own Claude accounts. Anthropic's terms don't allow letting anyone else use your account.
+- At least one agent, with your own account for it:
+
+| Agent | Its program | What you need |
+|---|---|---|
+| Claude | Claude Code, by Anthropic | A plan that includes Claude Code: Pro, Max, Ultra, Team or Enterprise |
+| Codex | Codex, by OpenAI | A ChatGPT plan that includes Codex, or an API key |
+| Grok | Grok Build, by xAI | An account that can sign in to Grok Build, or an API key |
+| Gemini | Antigravity, by Google | A Google account that can use Antigravity |
+
+If a program isn't on your Mac, Lanes shows its maker's own install command and can run it for you. Use only your own accounts: the makers' terms don't allow sharing them.
 
 ## Install
 
-1. Get the newest `Lanes.dmg` from [Releases](https://github.com/spooter99/lanes/releases), and open it. (Or build it yourself: [README](README.md).)
+1. Get the newest `Lanes.dmg` from [Releases](https://github.com/spooter99/lanes/releases), and open it. (Or build it yourself: [README](README.md#building-it).)
 2. Drag **Lanes** onto **Applications**.
 3. Open Lanes from Applications.
 
@@ -19,86 +26,54 @@ The first time, macOS says it can't check the app, because this copy isn't notar
 
 ## First run
 
-1. **Claude Code:** the first page, **Get started**, says whether Lanes found it. If not, click **Install in a Lanes Terminal**, wait for it to finish, then click **Look again**.
-2. **Add your accounts:** click **Add the Account You Use in Terminal** (shown when Claude Code is already signed in there), or **Add an Account…**.
-   - **The account you use in Terminal and the Claude app** (`~/.claude`) comes first, already signed in.
-   - **Another Claude account** gets its own folder and its own Chrome profile. **Add and sign in** opens its sign-in page in that profile: sign in and click **Authorize**. Lanes never sees your password or codes.
-   - Name, colour, a folder you already use, the browser and what it shares are under **More options**.
-3. Repeat for your other accounts. Each account needs its own browser profile: two accounts in one profile share one claude.ai sign-in, and Lanes warns about it.
+The first page shows what's on your Mac already.
+
+- **Claude:** if you use Claude Code in Terminal, click **Continue as** (your email), and you're done. If not, click **Add your Claude account** and sign in once, in your browser. Without Claude Code, the page offers **Install Claude Code** first.
+- **Codex, Grok or Gemini:** click **Start with Codex**, say, if it's on your Mac and signed in. **Add another agent** shows how to get the others, or how to sign in.
+
+Then **New session** (⌘N): choose a folder, say what you want, and press Return. Under the box you choose the agent and its model, how hard it thinks, and how much it may do without asking.
+
+## Several agents
+
+- **In one chat:** click the model under the writing box (⌥⌘M) and choose any agent's. A note says who takes over and which company gets what was said. Nothing goes until you send your next message.
+- **Beside a chat:** begin a message with `@codex`, `@grok`, `@gemini` or `@claude`. The icon with two people, under an answer, asks another agent for a second opinion.
+- **One task for several:** on **New session**, open the list of models, turn on **Several at once** and tick up to four. In a git project each works in its own copy. **Compare** (⌃⌘C) shows what each did, and **Keep this one** puts that work in your project, uncommitted, with an Undo.
+- **Projects:** click **Projects** in the sidebar, then **New project**. Say what you want done, in its conversation. Its agent asks before it starts a chat, unless you turn on **Start chats without asking** in the project's settings.
+  - In a git project each chat works in its own copy. When one is done, click **Bring it into the project**.
 
 ## Every day
 
-- **New session** (⌘N, or the top of the sidebar): click a recent folder to start at once with the account you last used there, or **Choose a Folder…**. **More Options** picks the account and, if you like, a name. The **Claude | Terminal** switch at the top starts Claude Code unless you switch it to Terminal (below).
-  - The session runs Claude Code in that folder, with Remote Control on.
-  - Claude Code names the conversation from what it's about (the same name its `/resume` list shows); double-click it at the top of the conversation to change that in Lanes.
-  - Don't open one conversation in two places at once (two panes, or Lanes and the Claude app). Lanes marks it with ⚠ when that happens. Resume All leaves out a conversation that's open somewhere else, and its Resume button waits until you close it there.
-- **The sidebar** lists each account's conversations and terminals: Claude's spark while one works, an amber hand or question mark when it needs you, a green tick when it finished while you weren't looking, a black or white dot when you marked it unread, a red mark when something went wrong, a moon while it sleeps.
-  - Point at **Conversations** for a menu that groups them by account, project or day, sorts them, or shows only what's running. **Pin** in a conversation's menu keeps it at the top.
-  - Click a conversation's title, or press ⌘I, for its folder, branch, model, changes and Remote Control.
-- **Right-click an account** in the sidebar for New Session, New Terminal, Resume, Sign In, claude.ai, its settings, or **Remove Account…** (also in the account page's ⋯ menu).
-- **Several at once:** ⌥-click or ⌘-click conversations in the sidebar to see up to eight side by side; ⌥⌘-click opens one in its own window. ⌃Tab goes back to the last one you used. Closing a pane leaves the conversation running.
-- **Resume an earlier conversation** (**New session** > **More Options** > **Earlier conversation**, or **Resume…** on an account's page): pick a folder, and Claude Code lists that account's earlier conversations there, including ones from Terminal or the Claude app that used the same account folder. Pick one and it continues in Lanes. Don't pick one that's still open somewhere else.
-  - Conversations from the Claude app and plain `claude` are kept in `~/.claude`. To resume those, add that folder as its own account (**Add Account** > **The account you use in Terminal and the Claude app**). The Resume window tells you when that's where they are.
-  - **claude.ai** opens the same session in the account's browser. It also shows in the Claude phone app.
-- **Close the window:** sessions keep running. Lanes stays in the menu bar (three lanes).
-- **Quit Lanes:** it asks first, then stops the sessions. Claude Code keeps their conversations, and next time Lanes offers to resume them, except any you've opened somewhere else meanwhile.
-- **A terminal for a project:** on **New session**, switch **Claude** to **Terminal**, then pick the folder (or right-click an account > **New Terminal…**). It's a normal terminal in that folder, where `claude` uses that account, and it doesn't need the account signed in.
-  - It's listed under the account like a conversation. Closing its pane leaves it running; ⋯ has Stop, Restart (a new shell in the same folder) and Remove from Lanes.
-  - When Lanes opens again, it offers the terminals that were running along with the conversations, and **Resume All** opens them again in their folders. What ran in them doesn't come back.
-- **Usage:** a conversation's header shows what's left of its account's 5-hour and weekly limits, and when they reset. When one runs low (30% or less left), the sidebar shows it under the account too, orange then red. Usage appears once a session of that account has sent its first message.
-- **Settings** (⌘,, or the gear at the foot of the sidebar): Lanes' own, Claude Code's and each account's. Type in its search to go straight to one. ⌘/ lists every keyboard shortcut.
-- **The menu bar icon** shows every account, its usage, and the sessions that are running.
-- **Browsers:** the globe in a conversation's header counts the Chrome browsers connected to that account (Claude in Chrome); it's blue when one is on another computer. Click it for the list:
-  - Click a browser to open it. The first time, pick which Chrome profile on this Mac it is. The account's own profiles are listed first: the one Lanes opens its pages in, and any signed in to Chrome with its email. Everyone else's are under **Other Profiles**.
-  - ⋯ renames it, or says it's on another computer (Claude Code can't always tell another Mac from this one).
-  - Lanes checks when it opens and each time you open the list. A check takes a second or two and isn't a request to Claude, so it works even when the account is out of usage.
+- **What needs you** is at the top of the sidebar. ⌘J goes to the next one, and ⌘K finds any conversation, folder or action. ⌘/ lists every shortcut.
+- **The signs in the sidebar:** an amber hand or question mark when an agent waits for you, a green tick when one finished while you weren't looking, a red mark when something went wrong, a moon for one that sleeps.
+- **Side by side:** ⌥-click a conversation to open it beside the others, up to eight. ⌥⌘-click gives it a window of its own. Closing a pane leaves the conversation running.
+- **Earlier conversations,** also the ones from Terminal, an editor or an agent's own app: click **earlier** under an account or an agent in the sidebar. Open one to read it; write to it and it goes on. Close it in the other place first: two programs shouldn't write to one conversation.
+- **What's left of your limits:** click the ring under the writing box, or open an account's page. When 30% or less is left, the sidebar shows it too.
+- **Terminals:** on **New session**, switch to **Terminal** at the top. It's a normal terminal in the folder you pick, where `claude` uses the account you chose.
+- **Close the window,** and the agents go on working. Lanes stays in the menu bar.
+- **Quit Lanes,** and it stops them, after asking. Nothing that was said is lost, and next time Lanes offers to carry on.
+- **What belongs to a chat** is behind the button at its top right (⌥⌘I): what was made there, the files you sent each other, and what changed.
+- **From your phone:** Claude's conversations are on claude.ai and in the Claude app too, through Claude Code's Remote Control. The same button has its switch, its link and a code to scan. On Team and Enterprise plans an Owner has to turn Remote Control on first. **Connect to claude.ai**, in Settings, turns it off for every new one.
 
-## Same brain
+## Several Claude accounts
 
-Each account can share these with your main Claude folder (normally `~/.claude`):
+Click **Add an account…** in Settings (⇧⌘N). Each gets its own folder and, if you use Chrome, its own Chrome profile, because two accounts in one profile share one claude.ai sign-in. The sign-in page opens in that profile. Lanes never sees your password or codes.
 
-- project memory;
-- instructions (`CLAUDE.md`);
-- skills, agents and commands;
-- settings;
-- MCP servers.
+- **What they share:** project memory, instructions (`CLAUDE.md`), skills, agents and commands, settings, and MCP servers. You choose which for each account, in **Settings**, under its name. They come from your main Claude folder, normally `~/.claude`, which Lanes only reads.
+  - Sign-ins and conversations are never shared. MCP servers with a sign-in of their own ask once for each account.
+- **Limits:** each account has its own. When one runs out, Lanes shows Anthropic's options: wait, usage credits, a bigger plan or another model. It never moves your work to another account.
+- **Claude in Chrome** works with the account that's signed in to the Chrome extension. For several accounts, install the extension in each one's profile and sign it in there. Then turn on **Claude can use this browser**, in that account's settings. Safari can't be controlled.
 
-Turn each one on or off in **Settings**, under the account's name. **Shared between accounts**, there too, chooses the main folder.
+## What macOS may ask
 
-- MCP servers that need their own sign-in ask once per account.
-- Sign-ins and conversations are never shared.
-
-## Claude in Chrome (browser control)
-
-Claude in Chrome only works with the account the Chrome extension is signed in to. To use it with several accounts:
-
-1. Use one Chrome profile per account.
-2. Install the Claude extension in each profile, and sign it in to that profile's account.
-3. In Lanes, choose that profile as the account's browser, and tick **Browser control**.
-
-Safari can't be controlled.
-
-## Permissions macOS may ask for
-
-- **Documents, Desktop or Downloads:** allow it if your projects are there. Claude Code works in the folders you choose.
-- **Notifications:** Lanes tells you when a conversation needs you, and when Claude finishes something long. Settings > Notifications chooses which, and says so if macOS has them turned off.
+- **Documents, Desktop or Downloads:** allow it if your projects are there. The agents work in the folders you choose.
+- **Notifications:** Lanes tells you when a conversation needs you, and when one has finished. Settings > Notifications chooses which.
 - **Local Network:** some tools reach a server on your network.
 - **Accessibility and Screen Recording:** only if you use Claude Code's computer use.
 
-## Usage limits
-
-Each account has its own limits. Lanes shows each account's usage and reset time. When one runs out, Lanes shows Anthropic's options:
-
-- wait for the reset;
-- usage credits (`/usage-credits`);
-- a bigger plan;
-- another model.
-
-Lanes never moves your work to another account.
+macOS asks in Lanes' name, and the answer covers everything that runs in Lanes.
 
 ## Uninstall
 
 1. Quit Lanes, then drag it from Applications to the Trash.
-2. Lanes' own data is in `~/Library/Application Support/Lanes`.
-3. Your accounts' folders stay where they are (usually `~/.claude-accounts/`).
-   - To sign one out first, use **Remove Account… > Remove, Sign Out and Move Folder to Trash** on its page in Lanes.
+2. Lanes' own data is in `~/Library/Application Support/Lanes`: its lists, your projects' notes and files, and what was said with Codex, Grok and Gemini. Look before you delete it.
+3. Your Claude accounts' folders stay where they are, usually in `~/.claude-accounts`. To sign one out first, choose **Remove Account…** in the menu on its page.

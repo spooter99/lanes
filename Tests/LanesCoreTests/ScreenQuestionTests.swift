@@ -349,6 +349,14 @@ import Testing
         #expect(!(try read(Self.bash)).isSame(as: later))
     }
 
+    @Test func anAnswerThatCantBeReadIsNeverLeftOut() throws {
+        // The terminal got narrower and Claude Code hasn't drawn it again: the rest of a label is at the edge.
+        var screen = Self.bash
+        let at = try #require(screen.firstIndex { $0.contains("from this project") })
+        screen[at] = "from this project"
+        #expect(ScreenQuestion.read(screen) == nil)
+    }
+
     @Test func whatIsntAQuestionOrIsHalfDrawnIsNil() {
         #expect(ScreenQuestion.read(Self.working) == nil)
         #expect(ScreenQuestion.read([]) == nil)

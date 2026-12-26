@@ -83,7 +83,7 @@ private struct CommandOutput: View {
             guard shown else { return }
             var seen: (Int64, Int)?
             while !Task.isCancelled {
-                if let path = task.output, NSApp.occlusionState.contains(.visible) {
+                if let path = task.output, NSApp.isSeen {
                     var info = stat()
                     if stat(path, &info) == 0 {
                         missing = false
@@ -243,7 +243,7 @@ struct HelperConversation: View {
         .task(id: "\(file)\(shown)") {
             guard shown else { return }
             await store.follow({ FileManager.default.fileExists(atPath: file) ? URL(fileURLWithPath: file) : nil },
-                               visible: { NSApp.occlusionState.contains(.visible) }, opensArtifacts: { false })
+                               visible: { NSApp.isSeen }, opensArtifacts: { false })
         }
     }
 }

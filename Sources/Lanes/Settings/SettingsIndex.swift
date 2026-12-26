@@ -27,12 +27,24 @@ struct Setting: Identifiable, Equatable {
         self.heading = heading
     }
 
+    // MARK: Codex, Grok and Gemini
+
+    static let useCodex = agent(.codex, "gpt chatgpt")
+    static let useGrok = agent(.grok, "x")
+    static let useGemini = agent(.google, "agy")
+
+    private static func agent(_ maker: Maker, _ words: String) -> Setting {
+        Setting(.agents, "Use \(maker.name) in Lanes", words: "\(maker.company) \(maker.program) \(maker.command) \(words) other agent model effort mode install update sign in out plan limits program")
+    }
+
+    static func use(_ maker: Maker) -> Setting? { switch maker { case .claude: nil; case .codex: useCodex; case .grok: useGrok; case .google: useGemini } }
+
     // MARK: General
 
     static let openAtLogin = Setting(.general, "Open Lanes at login", words: "start startup launch automatically boot")
     static let pickUp = Setting(.general, "Pick up where you left off", "Continue the conversations that were running when Lanes last quit.",
                                 words: "resume reopen restore restart sessions launch")
-    static let keepAwake = Setting(.general, "Keep the Mac awake", "While Claude is working.", words: "sleep caffeinate energy power battery")
+    static let keepAwake = Setting(.general, "Keep the Mac awake", "While there's work going on.", words: "sleep caffeinate energy power battery")
     static let keepRunning = Setting(.general, "Keep conversations running when Lanes quits",
                                      "Experimental. New ones go on while Lanes is closed or updated, and it finds them again when it opens. Hold Option while quitting to stop them. macOS may ask again about folders.",
                                      words: "background sessions keeper close update quit")
@@ -48,19 +60,21 @@ struct Setting: Identifiable, Equatable {
 
     // MARK: Conversations
 
-    static let asChat = Setting(.conversations, "Open conversations as a chat", "Claude Code itself still runs underneath. ⌥⌘T switches between the chat and its terminal.",
+    static let asChat = Setting(.conversations, "Open conversations as a chat", "With Claude, Claude Code itself still runs underneath. ⌥⌘T switches between the chat and its terminal.",
                                 words: "terminal view default")
     static let chatDetail = Setting(.conversations, "How much a chat shows", words: "detail verbose summary normal everything steps tools thinking transcript output")
     static let sleepAfter = Setting(.conversations, "Put quiet conversations to sleep", "Frees their memory and keeps their place. Writing to one wakes it. Right-click one to keep it running.",
                                     words: "idle ram stop pause hours")
-    static let keepFor = Setting(.conversations, "Keep conversations for", "Claude Code deletes older ones. An account's own settings win.", words: "history delete days cleanup retention old")
+    static let keepFor = Setting(.conversations, "Keep conversations for", "With Claude: Claude Code deletes older ones. An account's own settings win.", words: "history delete days cleanup retention old")
     static let searchInside = Setting(.conversations, "Search inside conversations", "⌘K finds what was said, not only names. The index stays on this Mac, and goes when you turn this off.",
                                       words: "find words index")
+
+    static let projectCopies = Setting(.conversations, "Copies of your projects", words: "worktree git own copy disk space size clean up remove agents lost work", heading: true)
 
     // MARK: Notifications
 
     static let whenWaiting = Setting(.notifications, "When a conversation needs you", "A permission, a question or a sign-in.", words: "notify alert permission question waiting banner")
-    static let whenFinished = Setting(.notifications, "When Claude finishes", "After more than 20 seconds of work, with what it did.", words: "notify alert done complete ready banner")
+    static let whenFinished = Setting(.notifications, "When one has finished", "After more than 20 seconds of work, with what was done.", words: "claude agent finishes notify alert done complete ready banner")
     static let sound = Setting(.notifications, "Play a sound", "With each notification.", words: "mute quiet silent noise")
     static let badge = Setting(.notifications, "Number on the Dock icon", "How many conversations need you.", words: "badge count red app")
 
@@ -75,7 +89,9 @@ struct Setting: Identifiable, Equatable {
     static let lists = Setting(.privacy, "Lanes' own lists", words: "data folder application support files storage preferences finder")
     static let copies = Setting(.privacy, "Daily copies", words: "backup safety restore lists finder")
     static let index = Setting(.privacy, "Search index", words: "clear delete size data words")
-    static let saved = Setting(.privacy, "Your conversations", "Claude Code saves these in each account's own folder. Lanes shows them and never changes them.", words: "history transcripts data files storage")
+    static let saved = Setting(.privacy, "Your conversations with Claude", "Claude Code saves these in each account's own folder. Lanes shows them and never changes them.", words: "history transcripts data files storage")
+    static let agentChats = Setting(.privacy, "Conversations with other agents", "Lanes keeps its own copy of what's said, only on this Mac. Each agent's program keeps its own too.", words: "codex grok gemini chats history files storage")
+    static let projectFiles = Setting(.privacy, "What projects keep", "Each project's instructions, notes and files, and what its chats start from, only on this Mac.", words: "project memory instructions files storage finder")
     static let never = Setting(.privacy, "What it never does", words: "trust tokens keychain passwords tracking telemetry analytics sends private security", heading: true)
     static let report = Setting(.privacy, "Report a problem", "You see everything it says before it goes anywhere.", words: "bug help support issue feedback github")
 
@@ -85,7 +101,9 @@ struct Setting: Identifiable, Equatable {
     static let shareSettings = Setting(.accounts, "Share settings too", "The main folder's settings are copied in when a session starts. Sign\u{2011}in settings never are.", words: "same brain copy preferences")
 
     static let ofLanes = [openAtLogin, pickUp, keepAwake, keepRunning, claudeCode, claudePlace, lanes, theme, colours, chatSize, asChat, chatDetail, sleepAfter, keepFor,
-                          searchInside, whenWaiting, whenFinished, sound, badge, terminalSize, optionAsMeta, lists, copies, index, saved, never, report, mainFolder, shareSettings]
+                          searchInside, projectCopies, whenWaiting, whenFinished, sound, badge, terminalSize, optionAsMeta, lists, copies, index, saved, agentChats, projectFiles, never, report, mainFolder, shareSettings]
+
+    static let ofAgents = [useCodex, useGrok, useGemini]
 
     /// Claude Code's own parts, by the titles their pages use.
     static let ofClaude = [
@@ -135,7 +153,7 @@ struct Setting: Identifiable, Equatable {
 
     /// What the words lead to, the closest first.
     static func find(_ query: String, accounts: [UUID]) -> [Setting] {
-        let all = ofLanes + ofClaude + accounts.flatMap(of) + Shortcut.all.map(\.setting)
+        let all = ofLanes + ofAgents + ofClaude + accounts.flatMap(of) + Shortcut.all.map(\.setting)
         let found = all.enumerated().compactMap { n, setting in
             // A part's own name finds what's in it, after anything called that itself.
             WordFinder.score(query, name: setting.title, words: "\(setting.words) \(setting.detail ?? "") \(setting.part.name)").map { (score: $0, n: n, setting: setting) }
@@ -151,7 +169,7 @@ extension SettingRow {
 }
 
 extension SwitchRow {
-    init(_ setting: Setting, isOn: Binding<Bool>) { self.init(title: setting.title, detail: setting.detail, isOn: isOn) }
+    init(_ setting: Setting, detail: String? = nil, isOn: Binding<Bool>) { self.init(title: setting.title, detail: detail ?? setting.detail, isOn: isOn) }
 }
 
 extension AppModel {

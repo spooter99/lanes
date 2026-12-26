@@ -54,7 +54,16 @@ struct AddAccountSheet: View {
             }
             if let error { Notice(kind: .error, text: error) }
         } note: {
-            Text("Only accounts that are yours: Anthropic's terms don't allow using someone else's.")
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Only accounts that are yours: Anthropic's terms don't allow using someone else's.")
+                Button { dismiss(); model.openSettings(.agents) } label: {
+                    HStack(spacing: 7) {
+                        HStack(spacing: 4) { ForEach(Maker.others) { MakerMark(maker: $0, size: 11) } }.accessibilityHidden(true)
+                        Text("Add Codex, Grok or Gemini instead")
+                    }
+                }
+                .buttonStyle(QuietLinkStyle())
+            }
         } buttons: {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(QuietButtonStyle())
             Button(signsInAfter ? "Add and sign in" : "Add account", action: add)
@@ -253,7 +262,7 @@ struct AddAccountSheet: View {
 }
 
 /// A sheet: its title, what it's about, a line of small print, and its buttons at the bottom right.
-private struct SheetPage<Content: View, Note: View, Buttons: View>: View {
+struct SheetPage<Content: View, Note: View, Buttons: View>: View {
     let title: String
     var dot: AccountColor?
     @ViewBuilder var content: Content

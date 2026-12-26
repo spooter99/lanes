@@ -20,6 +20,8 @@ struct WelcomePage: View {
     /// Who ~/.claude is signed in as (Lanes asks Claude Code when the page shows).
     @State private var terminalAccount: AuthStatus?
     @State private var checkedStandard = false
+    /// Without Claude Code, and with another agent ready: how to get it shows once it's asked for.
+    @State private var wantsClaude = false
 
     /// `terminalAccount` is for pictures; the page asks Claude Code itself.
     init(onAddAccount: @escaping () -> Void, terminalAccount: AuthStatus? = nil) {
@@ -29,7 +31,7 @@ struct WelcomePage: View {
 
     var body: some View {
         Group {
-            if model.accounts.isEmpty { firstRun } else { accounts }
+            if model.isNew { firstRun } else { accounts }
         }
         .task(id: model.claudePath) { await checkStandardFolder() }
     }
@@ -39,17 +41,29 @@ struct WelcomePage: View {
         return false
     }
 
+    /// The other makers' agents that can start at once.
+    private var ready: [Maker] { Maker.others.filter { model.preferences[$0].on && model.crew.status($0).isReady } }
+
+    /// Without Claude Code, the one the main button starts.
+    private var starter: Maker? {
+        switch model.claude {
+        case .tooOld, .notFound: wantsClaude ? nil : ready.first
+        case .found, nil: nil
+        }
+    }
+
     // MARK: First run
 
     /// What Lanes is, in a picture and a line, and the one thing to do next.
     private var firstRun: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 64)
-            SideBySide().padding(.bottom, 36)
+            SideBySide(marks: !ready.isEmpty).padding(.bottom, 36)
             Text("Welcome to Lanes").font(Theme.greeting(32)).foregroundStyle(Theme.ink).accessibilityAddTraits(.isHeader)
-            Text("All your Claude accounts, side by side in one window.")
+            Text(ready.isEmpty ? "All your Claude accounts, side by side in one window." : "All your agents, side by side in one window.")
                 .font(.system(size: 15)).foregroundStyle(Theme.inkSecondary).multilineTextAlignment(.center).padding(.top, 8)
             nextStep.padding(.top, 28)
+            AgentOffers(first: true, leads: starter).padding(.top, 24)
             Spacer(minLength: 48)
             Text(claudeNote).font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineSpacing(2)
                 .multilineTextAlignment(.center).frame(maxWidth: 460).padding(.bottom, 28)
@@ -82,13 +96,26 @@ struct WelcomePage: View {
                 }
             }
         case .tooOld, .notFound:
-            claudeProblem(large: true).frame(maxWidth: 460)
+            if let maker = starter {
+                VStack(spacing: 12) {
+                    Button("Start with \(maker.name)") { model.openNewSession(accountId: maker.lane) }
+                        .buttonStyle(PrimaryButtonStyle(large: true)).keyboardShortcut(.defaultAction)
+                    Text("It's on this Mac, signed in" + (model.crew.status(maker).check.plan.map { " with \($0)" } ?? "")).font(.system(size: 12)).foregroundStyle(Theme.inkSecondary)
+                    Button("Use Claude here too") { withAnimation(.easeOut(duration: 0.15)) { wantsClaude = true } }.buttonStyle(PaneButtonStyle()).padding(.top, 2)
+                }
+            } else { claudeProblem(large: true).frame(maxWidth: 460) }
         }
     }
 
     private var claudeNote: String {
+        if model.accounts.isEmpty, !claudeFound, !model.makersShown.isEmpty {
+            return "Lanes runs each agent's own program, from its maker. It never sees your passwords or sign\u{2011}ins, and isn't made by any of these companies."
+        }
         var runs = "Lanes runs Claude Code, Anthropic's own program"
         if case .found(let install) = model.claude { runs += " (you have version \(install.version.description))" }
+        if !model.makersShown.isEmpty {
+            return runs + ", and each other agent's own program from its maker. It never sees your passwords or sign\u{2011}ins. Lanes isn't made by any of these companies."
+        }
         return runs + ". It never sees your password or sign\u{2011}in. Lanes isn't made by Anthropic."
     }
 
@@ -101,7 +128,7 @@ struct WelcomePage: View {
             problem("Claude Code needs an update", "You have \(install.version.description). Lanes works with \(ClaudeVersion.minimumSupported.description) or later.",
                     button: "Update Claude Code", command: ClaudeLocator.updateCommand, large: large) { model.runInstaller(update: true) }
         case .notFound:
-            problem("First, install Claude Code", "Anthropic's own program, which does the work here.",
+            problem(ready.isEmpty ? "First, install Claude Code" : "Install Claude Code", ready.isEmpty ? "Anthropic's own program, which does the work here." : "Anthropic's own program. Claude works in it here.",
                     button: "Install Claude Code", command: ClaudeLocator.installCommand,
                     note: "Or with Homebrew: \(ClaudeLocator.homebrewCommand) (it won't update itself)", large: large) { model.runInstaller(update: false) }
         default:
@@ -138,16 +165,30 @@ struct WelcomePage: View {
             HStack(spacing: 8) {
                 Text("Accounts").font(Theme.pageTitle).foregroundStyle(Theme.ink).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Button("Add account…", action: onAddAccount).buttonStyle(QuietButtonStyle())
-                if model.accounts.contains(where: { model.status($0.id).auth?.loggedIn == true }) {
+                if claudeFound || !model.accounts.isEmpty { Button(model.accounts.isEmpty ? "Add Claude account…" : "Add account…", action: onAddAccount).buttonStyle(QuietButtonStyle()) }
+                if !model.signedInAccounts.isEmpty || Maker.others.contains(where: { model.makersShown.contains($0) && model.crew.status($0).isReady }) {
                     Button("New session") { model.openNewSession() }.buttonStyle(PrimaryButtonStyle())
                 }
             }
-            if !claudeFound, model.claude != nil { claudeProblem(large: false) }
+            if !claudeFound, model.claude != nil, !model.accounts.isEmpty { claudeProblem(large: false) }
             VStack(spacing: 2) {
                 ForEach(model.accounts) { AccountSummaryRow(account: $0) }
+                ForEach(model.makersShown) { AgentSummaryRow(maker: $0) }
             }
             .padding(.horizontal, -12)
+            AgentOffers()
+            // Only other agents here: Claude is one more that can be added.
+            if !claudeFound, model.claude != nil, model.accounts.isEmpty {
+                Button { withAnimation(.easeOut(duration: 0.15)) { wantsClaude.toggle() } } label: {
+                    HStack(spacing: 9) {
+                        MakerMark(maker: .claude, size: 13)
+                        Text("Use Claude here too")
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(wantsClaude ? 90 : 0)).accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(ComposerButtonStyle()).padding(.leading, -7).padding(.top, -12)
+                if wantsClaude { claudeProblem(large: false).transition(.opacity) }
+            }
             Text(claudeNote).font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineSpacing(2).padding(.top, 4)
         }
         .modifier(PageColumn())
@@ -212,19 +253,22 @@ private struct AccountSummaryRow: View {
 
 /// What Lanes is, drawn small: three accounts' conversations beside each other, one of them at work.
 private struct SideBySide: View {
+    /// Three agents' rather than three accounts'.
+    var marks = false
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            pane(.teal, asked: 46, lines: [92, 78, 58], step: 40)
-            pane(.orange, asked: 62, lines: [84, 66], step: 52, working: true)
-            pane(.purple, asked: 38, lines: [90, 94, 70], step: 34)
+            pane(.teal, .claude, asked: 46, lines: [92, 78, 58], step: 40)
+            pane(.orange, .codex, asked: 62, lines: [84, 66], step: 52, working: true)
+            pane(.purple, .google, asked: 38, lines: [90, 94, 70], step: 34)
         }
         .accessibilityHidden(true)
     }
 
-    private func pane(_ color: AccountColor, asked: CGFloat, lines: [CGFloat], step: CGFloat, working: Bool = false) -> some View {
+    private func pane(_ color: AccountColor, _ maker: Maker, asked: CGFloat, lines: [CGFloat], step: CGFloat, working: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 5) {
-                AccountDot(color: color, size: 6)
+                if marks { MakerMark(maker: maker, size: 9) } else { AccountDot(color: color, size: 6) }
                 bar(34, Theme.inkTertiary)
             }
             .padding(.bottom, 5)
@@ -235,7 +279,7 @@ private struct SideBySide: View {
                 bar(step, Theme.selected)
             }
             ForEach(lines.indices, id: \.self) { bar(lines[$0], Theme.line) }
-            if working { Spinner(size: 9).padding(.top, 2) }
+            if working { if marks { MakerPulse(maker: maker, size: 9).padding(.top, 2) } else { Spinner(size: 9).padding(.top, 2) } }
             Spacer(minLength: 0)
         }
         .padding(11)

@@ -1,5 +1,38 @@
 # What's new in Lanes
 
+## 0.12.0 (26 December 2026)
+
+**Codex, Grok and Gemini, beside Claude**
+- Each runs as its maker's own program, signed in by you: Codex, Grok Build, and Google's Antigravity for Gemini. Settings > Codex, Grok and Gemini finds them, or shows how to get them.
+- One list of models under the writing box, for every agent (⌥⌘M). Choose another agent's, and it carries on in the same chat, with a summary of what was said. Lanes says first which company that goes to. Claude comes back to its own thread, caught up.
+- Their steps, changes, questions, plans and limits show the way Claude's do.
+- A project can bring programs of its own (hooks, connections). Gemini would start them without a word, so Lanes shows which and asks first.
+- `@codex …`, `@grok …` or `@gemini …` asks another agent something beside a chat. A second opinion is one click under any answer.
+- Only use Claude? Nothing changes for you.
+
+**Several at once**
+- Give one task to up to four agents, each in its own copy of your project. Compare their answers, files and tests, and keep the one you like: uncommitted, checked first, with an Undo. Or have one agent mix the best of all.
+
+**Projects**
+- One place to talk to a stream of work, with its own goal, instructions, files and memory. Its agent starts a chat for each piece of work, with whichever agent suits, and tells you what came of it. (Claude's own projects live on claude.ai, and can't be shown here.)
+- Each chat works in its own copy of the project's folder, whichever agent has it. When it's done, look at what it changed and bring it into the project with a click, with an Undo. If it doesn't fit, have the agent sort it out. Go on from there, and so can the chat: what's new goes in over what you did. The next chat has everything that's been brought in, or can begin from another chat's work before that.
+- Nothing in a copy goes without being said: removing a conversation tells you what isn't in the project, and keeps the copy unless you say otherwise. Settings > Conversations lists every copy, where it is, how big, and what would be lost, and removes those you're done with in one go.
+- Beside it, the Overview: what the chats made, as small previews, and every chat by what it needs, with its question to you. Search finds one by name, last words or what it made. Pin a project to keep it at the top.
+- You're asked before it starts a chat, unless you say otherwise. A chat never acts more freely than the agent that started it, and what that agent writes there is marked as its own, not yours.
+
+**What you did outside Lanes**
+- All conversations, ⌘K and New session list what you began with Codex, Grok and Gemini in Terminal, an editor or their own app too, as they always did for Claude. Open one to read it; write to it, and it goes on in the same thread. If its own program still has it open, Lanes says so where it can tell, and doesn't write to it meanwhile.
+- Projects has a link to the ones you made on claude.ai.
+
+**And**
+- **In this chat**, a button at the top right (⌥⌘I): Remote Control on or off while the session runs, with its link and a code for your phone; the pages, documents and pictures made there; the files that went back and forth; and what changed.
+- Lanes has an icon of its own: four lanes round one window.
+- What you write while Claude is at work is never lost: if Claude Code, or Lanes, ends before Claude comes to it, it's back in the box. It used to be gone.
+- What Claude asks fits a small pane, with every answer in view. If Lanes can't read one of the answers, it shows Claude Code's own screen instead.
+- Opening a conversation always brings it into view in the sidebar, and one that was closed before it had a name keeps the first thing you said as its name.
+- An account's sign-in is checked again soon when the check failed, instead of 15 minutes later.
+- It takes less from your Mac: a third as much with nothing going on, a fifth less while Claude writes, and hardly any while its window is out of sight.
+
 ## 0.11.3 (25 December 2026)
 
 - ⌘V pastes a screenshot or a copied file into the writing box. macOS kept Paste greyed out when there was no text to paste.

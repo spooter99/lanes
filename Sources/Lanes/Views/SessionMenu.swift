@@ -29,7 +29,7 @@ struct SessionMenu: View {
             Divider()
         } else {
             // Whose it is and where it works, which the bar has no room to spell out.
-            Section(Redaction.text("\(model.displayName(accountId))  ·  \(model.paths.displayPath(session?.folder.path ?? record?.folder ?? ""))")) {
+            Section(Redaction.text("\(model.name(model.whose(record, shell: session)))  ·  \(model.paths.displayPath(session?.folder.path ?? record?.folder ?? ""))")) {
                 if let copy = model.reports[sessionId]?.worktree { Text("In its own copy of the project: \(copy)") }
             }
         }
@@ -48,10 +48,12 @@ struct SessionMenu: View {
                 Button("Branch Off") { model.branchOff(sessionId) }
             }
             OpenFolderMenu(sessionId: sessionId)
-            if record?.kind == .claude, record?.hasConversation == true { Button("Save as Markdown…") { model.saveAsMarkdown(sessionId) } }
+            if let record { ConversationProjectMenu(record: record); ChatWorkMenu(record: record) }
+            if let record, model.canSave(record) { Button("Save as Markdown…") { model.saveAsMarkdown(sessionId) } }
+            if place != .sidebar, model.showsChat(sessionId), !model.makersShown.isEmpty { Button("Choose the Agent and Model…") { model.chooseAgent(sessionId) } }
             if place != .sidebar, model.showsChat(sessionId) { ChatDetailMenu() }
             Divider()
-            running(session, record, isTerminal: isTerminal, isClaude: isClaude)
+            if let record, record.maker != .claude { agent(record) } else { running(session, record, isTerminal: isTerminal, isClaude: isClaude) }
             if place != .sidebar, isClaude, let accountId {
                 Divider()
                 if let onBrowsers, model.hasBrowsers(accountId) { Button("Connected Browsers…", action: onBrowsers) }
@@ -71,6 +73,14 @@ struct SessionMenu: View {
             }
             if session?.kind != .shell { Button("Close Pane") { model.closeTab(sessionId) } }
         }
+    }
+
+    /// Another maker's program comes and goes by itself, so there's only work to stop.
+    @ViewBuilder private func agent(_ record: SessionRecord) -> some View {
+        let working = model.activity(of: sessionId) == .working || model.activity(of: sessionId).needsYou
+        if model.isRunning(sessionId) { Button("Restart \(record.maker.program)") { model.restart(sessionId) } }
+        if working { Button("Stop") { model.stop(sessionId) } }
+        Button(model.keepsCopy(sessionId) ? "Remove from Lanes…" : "Remove from Lanes") { model.askToRemove(sessionId) }.disabled(working)
     }
 
     /// Starting, stopping, and taking it off the list.
@@ -95,7 +105,7 @@ struct SessionMenu: View {
                 if place != .sidebar { Button("Start Fresh") { model.startFresh(sessionId) } }
             }
             // Lanes forgets it; Claude Code keeps the conversation (Resume… can pick it again).
-            Button("Remove from Lanes") { model.forget(sessionId) }
+            Button(model.keepsCopy(sessionId) ? "Remove from Lanes…" : "Remove from Lanes") { model.askToRemove(sessionId) }.disabled(model.isMakingCopy(sessionId))
         }
     }
 }

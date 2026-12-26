@@ -99,17 +99,42 @@ struct QuestionCard: View {
     /// How tall a command or a change may be before it scrolls.
     let room: CGFloat
 
+    private var heading: [String] { Array(asked.heading.dropFirst(titled ? 1 : 0)) }
+
     var body: some View {
-        let heading = Array(asked.heading.dropFirst(titled ? 1 : 0))
-        VStack(alignment: .leading, spacing: 10) {
-            if !asked.tabs.isEmpty { tabs }
-            if !heading.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(heading.enumerated()), id: \.offset) { _, line in Text(Redaction.text(line)).lineLimit(3).textSelection(.enabled) }
+        // In a small pane what it's about scrolls, the command or the change first, and the answers stay in view; in a tiny one all of it scrolls.
+        ViewThatFits(in: .vertical) {
+            VStack(alignment: .leading, spacing: 10) { about; answers }
+            if !asked.code.isEmpty || !heading.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    FadingScroll { VStack(alignment: .leading, spacing: 8) { code; words }.frame(maxWidth: .infinity, alignment: .leading) }.frame(minHeight: 36, idealHeight: 36)
+                    answers
                 }
-                .font(.system(size: 13)).foregroundStyle(Theme.inkSecondary)
             }
-            if !asked.code.isEmpty { AskedCode(lines: asked.code, room: room) }
+            FadingScroll { VStack(alignment: .leading, spacing: 10) { about; answers } }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 6)
+        .contentShape(Rectangle()).onTapGesture { desk.takeKeys() }
+        .disabled(desk.busy)
+    }
+
+    @ViewBuilder private var about: some View { words; code }
+
+    @ViewBuilder private var code: some View { if !asked.code.isEmpty { AskedCode(lines: asked.code, room: room) } }
+
+    @ViewBuilder private var words: some View {
+        if !asked.tabs.isEmpty { tabs }
+        if !heading.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(heading.enumerated()), id: \.offset) { _, line in Text(Redaction.text(line)).lineLimit(3).textSelection(.enabled) }
+            }
+            .font(.system(size: 13)).foregroundStyle(Theme.inkSecondary)
+        }
+    }
+
+    private var answers: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if !asked.question.isEmpty {
                 // Some only tell you something, under a title that asks.
                 let asks = asked.question.last == "?" || !asked.tabs.isEmpty || heading.isEmpty
@@ -129,10 +154,6 @@ struct QuestionCard: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 6)
-        .contentShape(Rectangle()).onTapGesture { desk.takeKeys() }
-        .disabled(desk.busy)
     }
 
     /// Questions asked together, and which are answered.
@@ -220,7 +241,6 @@ private struct AskedCode: View {
             .font(.system(size: 12.5, design: .monospaced)).textSelection(.enabled)
             .padding(.horizontal, 12).padding(.vertical, 9)
         }
-        .scrollIndicators(tall > room ? .automatic : .never)
         .frame(height: min(tall, room)).frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.sunken, in: RoundedRectangle(cornerRadius: Theme.smallRadius, style: .continuous))
         .accessibilityElement(children: .combine)

@@ -10,7 +10,8 @@ import LanesCore
 ///   switcher step=1|-1 | switcher finish=1 | switcher cancel=1                  (⌃Tab, step by step)
 ///   controlTab [n=2] [shift=1]                                                 (the keys themselves, then ⌃ let go)
 ///   saveMarkdown session=… to=/path
-///   startChoices [folder=/path] [model=opus] [effort=high] [mode=plan] [copy=fresh|head]
+///   startChoices [folder=/path] [agents=claude,codex] [model=opus] [effort=high] [mode=plan] [copy=fresh|head] [answers=1] [list=1]
+///   together [n=2] [compare=1] [mix=codex]     (the latest task several agents have, or the one before: its conversations, its results, or the others' work in one's box)
 ///   sidebarScroll at=0…1 | measure=1     (measure: from the top to the end; how long each frame took is in sidebar-scroll.txt)
 @MainActor
 enum SessionsDebug {
@@ -47,15 +48,34 @@ enum SessionsDebug {
             post(.flagsChanged, 59, [])
         case "saveMarkdown":
             if let id, let record = model.record(id), let path = args["to"] {
-                Task { await model.writeMarkdown(title: model.title(of: id), folder: record.folder, to: URL(fileURLWithPath: path)) { await model.conversationFile(id) } }
+                Task { await model.writeMarkdown(title: model.title(of: id), folder: record.folder, to: URL(fileURLWithPath: path)) { await model.allItems(id) } }
             }
         case "startChoices":
             let start = StartDraft.shared
             if let path = args["folder"] { start.dropped = URL(fileURLWithPath: path, isDirectory: true) }
-            if let name = args["model"] { start.choices.model = .init(rawValue: name) }
-            if let name = args["effort"] { start.choices.effort = .init(rawValue: name) }
-            if let name = args["mode"] { start.choices.mode = .from(flag: name) }
+            if args["model"] ?? args["effort"] ?? args["mode"] ?? args["agents"] != nil {
+                // agents=claude,codex,grok: several at once (or one of them).
+                var picks = start.agents(in: start.dropped ?? start.folder, model)
+                if let names = args["agents"] {
+                    let account = picks.first { $0.maker == .claude }?.account ?? model.signedInAccounts.first?.id
+                    picks = names.split(separator: ",").compactMap { Maker(rawValue: String($0)) }.map { AgentPick(maker: $0, account: $0 == .claude ? account : nil) }
+                    start.isSeveral = picks.count > 1
+                }
+                for index in picks.indices {
+                    if let name = args["model"] { picks[index].model = name }
+                    if let name = args["effort"] { picks[index].effort = name }
+                    if let name = args["mode"] { picks[index].mode = name }
+                }
+                start.picks = picks
+            }
             if let name = args["copy"] { start.copy = .init(rawValue: name) }
+            if let only = args["answers"] { start.onlyAnswers = only == "1" }
+            if let list = args["list"] { start.choosing = list == "1" }
+        case "together":
+            let n = max(1, Int(args["n"] ?? "") ?? 1)
+            guard let run = model.together.runs.dropFirst(n - 1).first else { return true }
+            if args["compare"] == "1" { model.compare(run.id) } else { model.showTogether(run.id) }
+            if let maker = args["mix"].flatMap(Maker.init(rawValue:)), let seat = run.seats.first(where: { $0.pick.maker == maker }) { Task { await model.mix(run, into: seat.id) } }
         case "sidebarScroll":
             guard let scroll = sidebar() else { return true }
             if args["measure"] == "1" { measure(scroll, into: folder); return true }

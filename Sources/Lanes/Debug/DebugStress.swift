@@ -4,8 +4,9 @@ import LanesCore
 
 /// `stress seconds=50 [seed=1] [every=40] [only=size,panes]`: does what a hurried person does, all at once and many times a
 /// second, while replies are being written: the window and the sidebar change size, panels, panes,
-/// Settings and ⌘K come and go, the text grows and shrinks, chats turn into terminals and back. It
-/// looks for the crashes that need such timing (macOS ends an app whose layout never settles). `scripts/demo/stress.sh` runs it.
+/// Settings and ⌘K come and go, the text grows and shrinks, chats turn into terminals and back, and everything
+/// there is to do with agents (StressAgents.swift). It looks for the crashes that need such timing (macOS ends an app
+/// whose layout never settles), and for words that got lost. `scripts/demo/stress.sh` runs it.
 @MainActor
 enum DebugStress {
     private static var timer: Timer?
@@ -23,7 +24,10 @@ enum DebugStress {
         timer?.invalidate()
         random = Seeded(state: UInt64(args["seed"] ?? "") ?? 1)
         let end = Date().addingTimeInterval(Double(args["seconds"] ?? "") ?? 50), started = Date()
-        let kinds = args["only"].map { Set($0.split(separator: ",").map(String.init)) }
+        var kinds = args["only"].map { Set($0.split(separator: ",").map(String.init)) }
+        if kinds?.remove("agents") != nil { kinds?.formUnion(StressAgents.odds.map(\.key)) }
+        let folder = file.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+        StressAgents.begin(in: folder)
         var steps = 0, slowest = 0.0, last = CACurrentMediaTime()
         timer = Timer.scheduledTimer(withTimeInterval: (Double(args["every"] ?? "") ?? 40) / 1_000, repeats: true) { timer in
             MainActor.assumeIsolated {
@@ -35,9 +39,11 @@ enum DebugStress {
                 guard Date() > end else { return }
                 timer.invalidate()
                 calm(model)
-                guard let file else { return }
-                let text = String(format: "%d steps in %.0f s, longest wait between two %.0f ms\n", steps, Date().timeIntervalSince(started), slowest * 1_000)
-                try? text.write(to: URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent("stress.txt"), atomically: true, encoding: .utf8)
+                let text = String(format: "%d steps in %.0f s, longest wait between two %.0f ms", steps, Date().timeIntervalSince(started), slowest * 1_000)
+                Task { [folder] in
+                    let words = await StressAgents.finish(model)
+                    if let folder { try? "\(text)\n\(words)\n".write(to: folder.appendingPathComponent("stress.txt"), atomically: true, encoding: .utf8) }
+                }
             }
         }
     }
@@ -55,6 +61,7 @@ enum DebugStress {
     private static func step(_ count: Int, _ model: AppModel, _ kinds: Set<String>?) {
         func may(_ kind: String, _ odds: Int) -> Bool { kinds?.contains(kind) != false && Int.random(in: 0..<odds, using: &random) == 0 }
         guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+        for (kind, odds) in StressAgents.odds where may(kind, odds) { StressAgents.step(kind, model, &random) }
         // A drag of the window's corner never stops.
         if kinds?.contains("size") != false {
             let turn = Double(count) / 14
@@ -99,7 +106,7 @@ enum DebugStress {
         if may("find", 60) { if chat.finding == nil { chat.finding = "the"; chat.find(-1) } else { chat.finding = nil } }
         if may("find", 60) { chat.goTo = chat.entries.randomElement(using: &random)?.id }
         if may("earlier", 80) { chat.shown = chat.shown > 400 ? ChatStore.page : chat.shown + ChatStore.page * 2 }
-        if may("draft", 20) { chat.draft = Bool.random(using: &random) ? "" : String(repeating: "one more line\n", count: Int.random(in: 0..<14, using: &random)) }
+        if may("draft", 20), !StressAgents.isNumbered(chat.draft) { chat.draft = Bool.random(using: &random) ? "" : String(repeating: "one more line\n", count: Int.random(in: 0..<14, using: &random)) }
         if may("terminal", 60) { chat.terminalShown.toggle() }
         if may("lists", 40) { chat.openList = [nil, .tasks, .todos].randomElement(using: &random)! }
     }

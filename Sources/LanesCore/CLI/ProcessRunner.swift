@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ProcessOutput: Sendable, Equatable {
@@ -53,47 +54,47 @@ public enum ProcessRunner {
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 let (out, err, timedOut) = state.snapshot()
+                state.letGo()
                 continuation.resume(returning: .success(
                     ProcessOutput(exitCode: exitCode, stdout: out, stderr: err, timedOut: timedOut)))
             }
+            // Not for a session that's started in a terminal just now: while that has them too, there's no end to them.
+            for pipe in [inPipe, outPipe, errPipe] { for end in [pipe?.fileHandleForReading, pipe?.fileHandleForWriting] { if let end { _ = fcntl(end.fileDescriptor, F_SETFD, FD_CLOEXEC) } } }
+            // Reading never waits: only what's there is taken.
+            for pipe in [outPipe, errPipe] { _ = fcntl(pipe.fileHandleForReading.fileDescriptor, F_SETFL, O_NONBLOCK) }
+            // A Mac with much to do can get round to the handlers below long after the program has ended. All it said is in
+            // the pipes by then, so it's taken from there before anyone gives up on them: nothing of it is ever missing, also
+            // when something else has the pipes too and there's no end to them.
+            state.hold(process, finish) {
+                _ = state.read(outPipe.fileHandleForReading.fileDescriptor, stdout: true, max: maxOutput)
+                _ = state.read(errPipe.fileHandleForReading.fileDescriptor, stdout: false, max: maxOutput)
+            }
             // At the end of a pipe its handler is removed, so it isn't called again and again.
             outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
+                if state.read(handle.fileDescriptor, stdout: true, max: maxOutput) {
                     handle.readabilityHandler = nil
-                    state.markEOF(stdout: true)
                     finish()
-                } else {
-                    state.append(chunk, toStdout: true, max: maxOutput)
-                    if let doneWhen, state.claimDone(doneWhen) {
-                        closeInput()
-                        let pid = process.processIdentifier
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {
-                            if process.isRunning { kill(pid, SIGTERM) }
-                        }
+                } else if let doneWhen, state.claimDone(doneWhen) {
+                    closeInput()
+                    let pid = process.processIdentifier
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {
+                        if process.isRunning { kill(pid, SIGTERM) }
                     }
                 }
             }
             errPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    handle.readabilityHandler = nil
-                    state.markEOF(stdout: false)
-                    finish()
-                } else {
-                    state.append(chunk, toStdout: false, max: maxOutput)
-                }
+                guard state.read(handle.fileDescriptor, stdout: false, max: maxOutput) else { return }
+                handle.readabilityHandler = nil
+                finish()
             }
 
             process.terminationHandler = { finished in
                 closeInput()
                 state.markExited(finished.terminationStatus)
+                state.readRest()
                 finish()
                 // A grandchild that keeps a pipe open mustn't hang us: finish anyway after a second.
-                DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {
-                    state.giveUpWaitingForEOF()
-                    finish()
-                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { state.giveUpWaitingForEOF() }
             }
 
             do {
@@ -102,6 +103,7 @@ public enum ProcessRunner {
                 outPipe.fileHandleForReading.readabilityHandler = nil
                 errPipe.fileHandleForReading.readabilityHandler = nil
                 if state.claimFailure() {
+                    state.letGo()
                     continuation.resume(returning: .failure(ProcessRunnerError.couldNotStart(error.localizedDescription)))
                 }
                 return
@@ -115,7 +117,7 @@ public enum ProcessRunner {
 
             let pid = process.processIdentifier
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                guard process.isRunning else { return }
+                guard let process = state.running, process.isRunning else { return }
                 state.markTimedOut()
                 kill(pid, SIGTERM)
                 DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
@@ -139,8 +141,57 @@ public enum ProcessRunner {
         private var finished = false
         private var done = false
         private var inputClosed = false
+        /// Until it's done. What waits for the time to be up only knows this object, so the program's pipes close
+        /// with the program: an app may have few files open, and a minute of short commands would use them up.
+        private var process: Process?
+        private var finish: (@Sendable () -> Void)?
+        private var rest: (@Sendable () -> Void)?
+        /// Each pipe is read by one at a time, so what's in it stays in order.
+        private let readingOut = NSLock(), readingErr = NSLock()
 
-        func append(_ chunk: Data, toStdout: Bool, max: Int) {
+        var running: Process? {
+            lock.lock(); defer { lock.unlock() }
+            return process
+        }
+
+        func hold(_ process: Process, _ finish: @escaping @Sendable () -> Void, rest: @escaping @Sendable () -> Void) {
+            lock.lock(); (self.process, self.finish, self.rest) = (process, finish, rest); lock.unlock()
+        }
+
+        func readRest() {
+            lock.lock()
+            let rest = rest
+            lock.unlock()
+            rest?()
+        }
+
+        /// Takes what's in a pipe now. True at the end of it.
+        func read(_ file: Int32, stdout: Bool, max: Int) -> Bool {
+            let reading = stdout ? readingOut : readingErr
+            reading.lock(); defer { reading.unlock() }
+            var chunk = [UInt8](repeating: 0, count: 65_536)
+            // Someone who never stops talking doesn't keep whoever reads here for good.
+            for _ in 0..<64 {
+                let count = Darwin.read(file, &chunk, chunk.count)
+                if count > 0 { append(Data(chunk[..<count]), toStdout: stdout, max: max); continue }
+                if count < 0, errno == EINTR { continue }
+                if count < 0, errno == EAGAIN { return false }
+                markEOF(stdout: stdout)
+                return true
+            }
+            return false
+        }
+
+        func letGo() {
+            lock.lock()
+            let last = (process, finish, rest, out, err)
+            (process, finish, rest, out, err) = (nil, nil, nil, Data(), Data())
+            lock.unlock()
+            // Only now, as they may be the last to hold on to something that comes back here.
+            withExtendedLifetime(last) {}
+        }
+
+        private func append(_ chunk: Data, toStdout: Bool, max: Int) {
             lock.lock(); defer { lock.unlock() }
             if toStdout {
                 if out.count < max { out.append(chunk.prefix(max - out.count)) }
@@ -149,7 +200,7 @@ public enum ProcessRunner {
             }
         }
 
-        func markEOF(stdout: Bool) {
+        private func markEOF(stdout: Bool) {
             lock.lock(); defer { lock.unlock() }
             if stdout { stdoutEOF = true } else { stderrEOF = true }
         }
@@ -159,7 +210,12 @@ public enum ProcessRunner {
         }
 
         func giveUpWaitingForEOF() {
-            lock.lock(); gaveUp = true; lock.unlock()
+            readRest()
+            lock.lock()
+            gaveUp = true
+            let finish = finish
+            lock.unlock()
+            finish?()
         }
 
         /// True the first time `isDone` holds for the output so far.

@@ -38,6 +38,7 @@ struct EntryRow: View, Equatable {
         case .within: 10
         case .afterPerson: 4
         case .afterCommand: 16
+        case .afterNews: 5
         case .turn: 14
         }
     }
@@ -63,9 +64,10 @@ struct EntryRow: View, Equatable {
                     .environment(\.reply, Reply(id: item.id, text: text))
                     .contextMenu { replyActions(item.id, text) }
             case .command(let name, let output): CommandRow(name: name, output: output)
-            case .note(let note): NoteRow(note: note)
+            case .note(let note): NoteRow(note: note, maker: item.maker ?? .claude, again: newest && !isHelpers ? chat : nil)
             case .tool(let call) where call.kind == .question: QuestionRow(call: call, chat: chat)
             case .tool(let call) where call.kind == .sent: SentFiles(call: call, chat: chat)
+            case .tool(let call) where call.startsChats: StartedChats(call: call, chat: chat)
             case .tool(let call): PlanRow(call: call, id: item.id, chat: chat)
             case .thinking: EmptyView()
             }
@@ -76,6 +78,11 @@ struct EntryRow: View, Equatable {
         Button("Copy Reply as Markdown") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
         Button("Read Beside the Chat") { chat.panel = .reading(id: id, text) }
     }
+}
+
+enum SecondOpinion {
+    static let title = "Second opinion"
+    static let words = "What do you think of the last answer there? Say what's right, what's wrong or missing, and what you'd do differently. Look at the files yourself, and don't change any."
 }
 
 /// Under a finished answer: copy it, read it large, and when it came.
@@ -91,7 +98,20 @@ private struct TurnFoot: View {
             CopyIcon(text: end.text, what: "Copy this reply, as Markdown")
             Button { chat.panel = .reading(id: end.textId, end.text) } label: { Image(systemName: "book") }
                 .buttonStyle(RowIconStyle()).help("Read it large, beside the chat").accessibilityLabel("Read beside the chat")
-            if newest {
+            let record = model.record(chat.id), helpers = model.helpers(for: chat.id)
+            if let origin = record?.beside.flatMap(model.record) {
+                Button { model.giveBack(end.text, from: chat.id) } label: { Image(systemName: "arrowshape.turn.up.left") }
+                    .buttonStyle(RowIconStyle()).help("Put this in the box of “\(model.title(of: origin.id))”, for \(origin.maker.name)").accessibilityLabel("Give it to \(origin.maker.name)")
+            } else if newest, !helpers.isEmpty {
+                Menu {
+                    Section("A second opinion") {
+                        ForEach(helpers) { helper in Button { model.askBeside(helper, SecondOpinion.words, from: chat.id, name: SecondOpinion.title) } label: { Text("Ask \(helper.name)"); Text("What was said here goes to \(helper.company)") } }
+                    }
+                } label: { Image(systemName: "person.2") }
+                    .menuStyle(.button).buttonStyle(RowIconStyle()).menuIndicator(.hidden).fixedSize()
+                    .help("Ask another agent what it thinks of this, beside the chat").accessibilityLabel("A second opinion")
+            }
+            if newest, record?.isShared != true {
                 Button { model.branchOff(chat.id) } label: { Image(systemName: "arrow.triangle.branch") }
                     .buttonStyle(RowIconStyle()).help("Branch off: carry on in a copy of this conversation. This one stays as it is.").accessibilityLabel("Branch off")
             }
@@ -128,6 +148,7 @@ struct UserBubble: View {
         let long = !whole && Self.isLong(sent.words)
         VStack(alignment: .trailing, spacing: 6) {
             if !images.isEmpty || !sent.files.isEmpty { attachments(sent.files) }
+            if sent.isLeads { Text("From the project's agent").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).padding(.trailing, 2) }
             if !sent.words.isEmpty {
                 let rtl = TextDirection.isRightToLeft(sent.words)
                 TrailingShare(share: 0.8) {
@@ -136,14 +157,14 @@ struct UserBubble: View {
                             .font(.system(size: rtl ? size + 1 : size)).lineSpacing(rtl ? 6 : 4)
                             .foregroundStyle(Theme.ink).multilineTextAlignment(.leading).textSelection(.enabled)
                             .lineLimit(long ? Self.most : nil)
-                            .accessibilityLabel("You said: \(Redaction.text(sent.words))")
+                            .accessibilityLabel("\(sent.isLeads ? "The project's agent" : "You") said: \(Redaction.text(sent.words))")
                         if Self.isLong(sent.words) {
                             Button(whole ? "Show less" : "Show all") { whole.toggle() }.buttonStyle(QuietLinkStyle())
                         }
                     }
                     .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .modifier(BubbleFill())
                     .help(date.map { ConversationDate.full(for: $0) } ?? "")
                 }
             }
@@ -489,7 +510,9 @@ private struct StepRow: View, Equatable {
             if let change = call.change, call.state != .failed { LineCounts(added: change.added, removed: change.removed) }
             if let task = call.task { InBackground(id: task, chat: chat) }
             else if call.state == .running { StepClock(call: call, chat: chat) }
-            if call.state == .failed { Text("Failed").font(.system(size: 12)).foregroundStyle(Theme.danger).fixedSize() }
+            if call.state == .failed {
+                Text(call.wasRefused ? "Not allowed" : "Failed").font(.system(size: 12)).foregroundStyle(call.wasRefused ? AnyShapeStyle(Theme.inkTertiary) : AnyShapeStyle(Theme.danger)).fixedSize()
+            }
             if hasMore { StepChevron(open: open) }
         }
         .frame(height: Self.height).contentShape(Rectangle())
@@ -671,26 +694,48 @@ struct ArtifactCard: View {
 // MARK: Notes, questions and plans
 
 private struct NoteRow: View {
+    @Environment(AppModel.self) private var model
     let note: ChatItem.Note
+    let maker: Maker
+    /// The chat this is the last word in: what went wrong can be tried again.
+    var again: ChatStore?
+
     var body: some View {
         switch note {
         case .error(let text):
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(Theme.danger)
                 Text(Redaction.text(text)).font(.system(size: 13)).lineSpacing(3).foregroundStyle(Theme.ink.opacity(0.88)).textSelection(.enabled)
+                Spacer(minLength: 0)
+                if let id = again?.id, model.toTryAgain(id) != nil { Button("Try again") { model.tryAgain(id) }.buttonStyle(QuietButtonStyle(compact: true)).fixedSize().help("Sends your last message again") }
             }
-            .padding(.horizontal, 14).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.smallRadius, style: .continuous))
         case .interrupted:
-            Text("You stopped Claude here").font(.system(size: 13)).foregroundStyle(Theme.inkTertiary)
-        case .summarised:
-            HStack(spacing: 12) {
-                Rectangle().fill(Theme.line).frame(height: 1)
-                Text("Earlier messages were summarised to make room").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1).layoutPriority(1)
-                Rectangle().fill(Theme.line).frame(height: 1)
-            }
-            .padding(.vertical, 8)
+            Text("You stopped \(maker.name) here").font(.system(size: 13)).foregroundStyle(Theme.inkTertiary)
+        case .summarised: Divide(words: "Earlier messages were summarised to make room")
+        case .handover(_, let to): Divide(words: "\(to.name) carries on from here", maker: to)
+        case .report(let report): ReportLines(report: report)
         }
+    }
+}
+
+/// A line across the chat with a few words in it.
+private struct Divide: View {
+    let words: String
+    var maker: Maker?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack(spacing: 6) {
+                if let maker { MakerMark(maker: maker, size: 12) }
+                Text(words).font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1)
+            }
+            .layoutPriority(1)
+            Rectangle().fill(Theme.line).frame(height: 1)
+        }
+        .padding(.vertical, maker == nil ? 8 : 14)
     }
 }
 
@@ -785,14 +830,17 @@ struct WorkingRow: View {
     /// What it's on, when the steps themselves are folded away.
     var doing: String?
     let chat: ChatStore
+    var maker = Maker.claude
+    /// Another maker's own words for what it's doing.
+    var says: String?
     @State private var appeared = Date()
 
     var body: some View {
-        let line = chat.line, waiting = line?.isWaiting == true
-        let words = line?.words ?? (writing ? "Writing" : "Working")
+        let line = maker == .claude ? chat.line : nil, waiting = line?.isWaiting == true
+        let words = line?.words ?? says ?? (writing ? "Writing" : "Working")
         HStack(spacing: 8) {
-            ClaudeSpark(size: 17, resting: waiting)
-            if waiting { Text(words).font(.system(size: 13)).foregroundStyle(Theme.inkSecondary).lineLimit(1) } else { ShimmerText(text: words + "…") }
+            if maker == .claude { ClaudeSpark(size: 17, resting: waiting) } else { MakerPulse(maker: maker, size: 16) }
+            if waiting { Text(words).font(.system(size: 13)).foregroundStyle(Theme.inkSecondary).lineLimit(1) } else { ShimmerText(text: words + "…", tint: maker == .claude ? Theme.accent : maker.tint) }
             HStack(spacing: 5) {
                 TimelineView(.periodic(from: since ?? appeared, by: 1)) { moment in
                     Text(ShortDuration.words(Int(moment.date.timeIntervalSince(since ?? appeared))))
@@ -805,6 +853,7 @@ struct WorkingRow: View {
         }
         .frame(height: 26)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(waiting ? words : "Claude is working. \(doing ?? words)")
+        .accessibilityLabel(waiting ? words : "\(maker.name) is working. \(doing ?? words)")
     }
 }
+

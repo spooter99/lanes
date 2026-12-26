@@ -40,6 +40,15 @@ extension AppModel {
             chat.focusRequests += 1
             return
         }
+        if let index = chat.passing.firstIndex(where: { message.isIn([$0.text]) }) {
+            let one = chat.passing.remove(at: index)
+            chat.drop(message)
+            chat.takeBack(one.text)
+            if chat.next == nil, !chat.passing.contains(where: { $0.to != nil }) { chat.next = one.to }
+            chat.focusRequests += 1
+            return
+        }
+        guard maker(of: id) == .claude, !crew.handing.contains(id) else { passingNote("\(maker(of: id).name) has that message already."); return }
         guard activity(of: id) == .working, chat.inPrompt == nil, typedInPrompt(id) == "", let terminal = terminals[id]?.terminal else {
             passingNote("Claude has that message already.")
             return
@@ -94,20 +103,24 @@ struct MessageFoot: View {
     static let height: CGFloat = 22
 
     var body: some View {
-        let words = AttachedFiles(text).words
-        let working = model.activity(of: chat.id) == .working
+        // Claude Code lists a message by its own first line.
+        let sent = AttachedFiles(text), words = sent.words, listed = sent.isLeads ? text : words
+        let working = model.activity(of: chat.id) == .working, claudes = model.record(chat.id)?.isShared != true
         HStack(spacing: 2) {
             if let date {
                 Text(ConversationDate.label(for: date)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Theme.inkTertiary).padding(.trailing, 4)
                     .help(ConversationDate.full(for: date))
             }
-            if !words.isEmpty { CopyIcon(text: words, what: "Copy your message") }
+            if !words.isEmpty { CopyIcon(text: words, what: sent.isLeads ? "Copy this message" : "Copy your message") }
             Button { chat.write(again: text, images: images, id: id) } label: { Image(systemName: "pencil") }
                 .help("Put it back in the box, to change it and send it again").accessibilityLabel("Edit")
-            Button { model.goBack(to: words, message: id, in: chat.id) } label: { Image(systemName: "arrow.uturn.backward") }.disabled(working)
+            // Going back and branching off are Claude Code's own: only while the whole conversation is there.
+            if claudes {
+            Button { model.goBack(to: listed, message: id, in: chat.id) } label: { Image(systemName: "arrow.uturn.backward") }.disabled(working)
                 .help(working ? "Stop Claude first to go back" : "Go back to here: the conversation, the files, or both").accessibilityLabel("Go back to here")
-            Button { model.branchOff(chat.id, from: words) } label: { Image(systemName: "arrow.triangle.branch") }
+            Button { model.branchOff(chat.id, from: listed) } label: { Image(systemName: "arrow.triangle.branch") }
                 .help("Carry on from here in a new conversation. This one stays as it is.").accessibilityLabel("Branch off from here")
+            }
         }
         .buttonStyle(RowIconStyle())
         .frame(height: Self.height)
@@ -123,12 +136,12 @@ struct MessageMenu: View {
     let chat: ChatStore
 
     var body: some View {
-        let words = AttachedFiles(text).words
+        let sent = AttachedFiles(text), words = sent.words, listed = sent.isLeads ? text : words
         Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(words, forType: .string) }.disabled(words.isEmpty)
         Button("Edit") { chat.write(again: text, images: images, id: id) }
-        Divider()
-        Button("Go Back to Here…") { model.goBack(to: words, message: id, in: chat.id) }.disabled(model.activity(of: chat.id) == .working)
-        Button("Branch Off from Here…") { model.branchOff(chat.id, from: words) }
+        if model.record(chat.id)?.isShared != true { Divider() }
+        if model.record(chat.id)?.isShared != true { Button("Go Back to Here…") { model.goBack(to: listed, message: id, in: chat.id) }.disabled(model.activity(of: chat.id) == .working)
+        Button("Branch Off from Here…") { model.branchOff(chat.id, from: listed) } }
     }
 }
 
@@ -139,10 +152,13 @@ struct WaitingFoot: View {
     let chat: ChatStore
 
     var body: some View {
-        let activity = model.activity(of: chat.id), held = message.isIn(chat.outbox)
+        let activity = model.activity(of: chat.id), held = message.isIn(chat.outbox), maker = model.maker(of: chat.id)
         HStack(spacing: 8) {
-            if held || activity == .working {
-                Text(!held ? "Claude reads it at its next step" : activity.needsYou ? "Goes after your answer" : "Goes once Claude Code is ready")
+            if model.leadDesk.isInLine(chat.id) {
+                Text("Waits its turn: \(LeadDesk.mostAtWork) chats of this project are at work").font(.system(size: 11.5)).foregroundStyle(Theme.inkTertiary).lineLimit(1)
+                Button("Start now") { model.startNow(chat.id) }.buttonStyle(QuietLinkStyle()).help("Start it without waiting for the others")
+            } else if held || activity == .working {
+                Text(model.crew.handing.contains(chat.id) ? "Goes once \(model.holder(of: chat.id).name) has the conversation" : !held ? "\(maker.name) reads it at its next step" : activity.needsYou ? "Goes after your answer" : activity == .working && maker != .claude ? "Goes when \(maker.name) has finished" : "Goes once \(maker.program) is ready")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.inkTertiary)
                 Button("Take back") { model.takeBack(message, in: chat.id) }.buttonStyle(QuietLinkStyle())
                     .help(!held && chat.pending.count > 1 ? "Put every message that waits back in the box" : "Put it back in the box")

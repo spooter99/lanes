@@ -26,9 +26,10 @@ struct InstanceLockTests {
             }
             withExtendedLifetime(lock) {}
         }
-        guard case .acquired(let next) = InstanceLock.acquire(file: file, holder: .init(pid: 2, version: "2")) else {
-            Issue.record("the lock should be free again"); return
-        }
+        // A program another test starts at this very moment has it too, until it's really that program.
+        var result = InstanceLock.acquire(file: file, holder: .init(pid: 2, version: "2"))
+        for _ in 0..<100 { if case .held = result { usleep(20_000); result = InstanceLock.acquire(file: file, holder: .init(pid: 2, version: "2")) } }
+        guard case .acquired(let next) = result else { Issue.record("the lock should be free again"); return }
         #expect(dir.json("lanes.lock")?["pid"] as? Int == 2)
         withExtendedLifetime(next) {}
     }

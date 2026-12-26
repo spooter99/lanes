@@ -46,16 +46,17 @@ struct MainView: View {
         .modifier(SwitcherLayer())
         .navigationTitle(windowTitle)
         .sheet(isPresented: $showAddAccount) { AddAccountSheet() }
+        .modifier(ProjectSheets())
         .alert(renamingTerminal ? "Rename terminal" : "Rename conversation", isPresented: renameShown) {
             TextField("Name", text: $renameText)
             Button("Rename") { if let id = model.renaming { model.rename(id, to: renameText) } }
-            Button(renamingTerminal ? "Use the Folder's Name" : "Use Claude's Name") {
+            Button(renamingTerminal ? "Use the Folder's Name" : "Use \(renamingMaker.name)'s Name") {
                 if let id = model.renaming { model.rename(id, to: "") }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(renamingTerminal ? "Lanes shows this name instead of the folder's."
-                                  : "Lanes shows this name. Claude Code names each conversation by itself; this replaces that name in Lanes.")
+                                  : "Lanes shows this name. \(renamingMaker.program) names each conversation by itself; this replaces that name in Lanes.")
         }
         .alert(profileTitle, isPresented: profileShown, presenting: model.profilePrompt) { prompt in
             Button("Create Chrome Profile") { model.createChromeProfile(prompt.accountId, opening: prompt.url) }
@@ -100,7 +101,7 @@ struct MainView: View {
     }
 
     /// Several conversations share the window.
-    private var cards: Bool { model.selectedSessions.count > 1 && !model.selectedSessions.contains { $0 == model.filledPane } }
+    private var cards: Bool { model.selectedSessions.count > 1 && !model.selectedSessions.contains { $0 == model.filledPane } && (model.together.comparing == nil || model.togetherShown == nil) }
 
     /// The room the window's buttons take at its left edge; none in full screen.
     private var buttonsWidth: CGFloat { fullScreen ? 8 : WindowChrome.buttonsWidth }
@@ -153,6 +154,8 @@ struct MainView: View {
         Binding(get: { model.renaming != nil }, set: { if !$0 { model.renaming = nil } })
     }
 
+    private var renamingMaker: Maker { model.renaming.map(model.maker(of:)) ?? .claude }
+
     private var renamingTerminal: Bool {
         model.renaming.map(model.isTerminal) ?? false
     }
@@ -169,12 +172,16 @@ struct MainView: View {
         case .schedules: return "Scheduled"
         case .remote: return "Other computers"
         case .history: return "All conversations"
+        case .projects: return "Projects"
+        case .project(let id): return model.project(id)?.name ?? "Projects"
         }
     }
 
     @ViewBuilder private var detail: some View {
         if !model.selectedSessions.isEmpty {
             SessionGrid()
+        } else if case .project(let id) = model.page, model.project(id) != nil {
+            ProjectPage(id: id).id(id)
         } else {
             VStack(spacing: 0) {
                 // The pages' own bar: empty, level with the window's buttons, and it moves the window.
@@ -193,6 +200,7 @@ struct MainView: View {
                 .id(model.newSessionRequest)
         case .schedules: SchedulesPage()
         case .remote: OtherComputersPage()
+        case .projects, .project: ProjectsPage()
         case .history(let id): HistoryPage(accountId: id).id(id)
         case .account(let id) where model.account(id) != nil:
             AccountView(accountId: id, onNewSession: { model.openNewSession(accountId: id) },

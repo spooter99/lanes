@@ -29,6 +29,14 @@ public struct DraftBook: Codable, Equatable, Sendable {
     public var start = Draft()
     /// By the conversation's id in Lanes.
     private var conversations: [String: Draft] = [:]
+    /// The same: what was sent, and isn't in the conversation yet as far as anyone has seen. A program that ends before it
+    /// comes to a message forgets it, and so would Lanes.
+    private var sent: [String: [Sent]] = [:]
+
+    public struct Sent: Codable, Equatable, Sendable {
+        public var text: String, date: Date
+        public init(text: String, date: Date) { (self.text, self.date) = (text, date) }
+    }
 
     public init() {}
 
@@ -36,6 +44,7 @@ public struct DraftBook: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         start = (try? values.decode(Draft.self, forKey: .start)) ?? Draft()
         conversations = (try? values.decode([String: Draft].self, forKey: .conversations)) ?? [:]
+        sent = (try? values.decode([String: [Sent]].self, forKey: .sent)) ?? [:]
     }
 
     /// Setting an empty one takes it out.
@@ -44,13 +53,31 @@ public struct DraftBook: Codable, Equatable, Sendable {
         set { conversations[id.uuidString] = newValue.isEmpty ? nil : newValue }
     }
 
-    public var isEmpty: Bool { start.isEmpty && conversations.isEmpty }
+    public subscript(sent id: UUID) -> [Sent] {
+        get { sent[id.uuidString] ?? [] }
+        set { sent[id.uuidString] = newValue.isEmpty ? nil : newValue }
+    }
+
+    public var allSent: [UUID: [Sent]] { Dictionary(sent.compactMap { id, all in UUID(uuidString: id).map { ($0, all) } }) { first, _ in first } }
+
+    public var isEmpty: Bool { start.isEmpty && conversations.isEmpty && sent.isEmpty }
+
+    /// Only those conversations' drafts, without the New session page's.
+    public func only(_ belongs: (UUID) -> Bool) -> DraftBook {
+        var book = DraftBook()
+        book.conversations = conversations.filter { UUID(uuidString: $0.key).map(belongs) == true }
+        return book
+    }
+
+    /// Adds what's missing from another book.
+    public mutating func complete(from other: DraftBook) { conversations.merge(other.conversations) { mine, _ in mine } }
 
     /// Leaves out every conversation but these.
     public mutating func keepOnly(_ ids: some Sequence<UUID>) {
-        guard !conversations.isEmpty else { return }
+        guard !conversations.isEmpty || !sent.isEmpty else { return }
         let known = Set(ids.map(\.uuidString))
         conversations = conversations.filter { known.contains($0.key) }
+        sent = sent.filter { known.contains($0.key) }
     }
 
     /// One that can't be read is moved aside, as Lanes' other files are.

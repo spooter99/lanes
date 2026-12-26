@@ -544,8 +544,10 @@ private struct AccountConversationRow: View {
         let lastActive = model.lastActive(record)
         Button { model.show(record.id) } label: {
             HStack(spacing: 10) {
+                // Another agent has it now.
+                if record.maker != .claude { MakerMark(maker: record.maker, size: 12, speaks: true).padding(.trailing, -2) }
                 Text(model.title(of: record.id)).font(.system(size: 13)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-                Text(URL(fileURLWithPath: record.folder).folderName).font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1)
+                Text(model.placeName(record.folder)).font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).lineLimit(1)
                     .help(model.paths.displayPath(record.folder))
                 Spacer(minLength: 8)
                 if model.sharedConversations.contains(record.id) {
@@ -556,7 +558,7 @@ private struct AccountConversationRow: View {
                     Text(state).font(.system(size: 12, weight: activity.needsYou ? .medium : .regular))
                         .foregroundStyle(activity.needsYou ? AnyShapeStyle(Theme.caution) : AnyShapeStyle(Theme.inkSecondary)).lineLimit(1)
                 }
-                if !terminal, ![.stopped, .idle].contains(activity) { ActivityIndicator(activity: activity, size: 11).frame(width: 14) }
+                if !terminal, ![.stopped, .idle].contains(activity) { ActivityIndicator(activity: activity, size: 11, maker: record.maker).frame(width: 14) }
                 Text(ConversationDate.label(for: lastActive)).font(.system(size: 12)).monospacedDigit().foregroundStyle(Theme.inkTertiary)
                     .lineLimit(1).fixedSize().frame(minWidth: 64, alignment: .trailing)
                     .help("Last active \(ConversationDate.full(for: lastActive))")

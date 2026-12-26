@@ -3,6 +3,7 @@ import Foundation
 /// A session Lanes starts by itself: a message, in a folder, for one account, on some days at a time.
 public struct Schedule: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
+    /// A Claude account, or another maker's lane (`Maker.lane`).
     public var accountId: UUID
     public var folder: String
     public var message: String
@@ -14,9 +15,11 @@ public struct Schedule: Codable, Identifiable, Equatable, Sendable {
     public var isOn: Bool
     public var lastRun: Date?
     public var createdAt: Date
+    /// It starts a chat in this project, with the project's usual agent.
+    public var project: UUID?
 
     public init(id: UUID = UUID(), accountId: UUID, folder: String, message: String, days: Set<Int> = [2, 3, 4, 5, 6], hour: Int = 9, minute: Int = 0,
-                ownCopy: Bool = false, isOn: Bool = true, lastRun: Date? = nil, createdAt: Date = Date()) {
+                ownCopy: Bool = false, isOn: Bool = true, lastRun: Date? = nil, createdAt: Date = Date(), project: UUID? = nil) {
         self.id = id
         self.accountId = accountId
         self.folder = folder
@@ -28,7 +31,11 @@ public struct Schedule: Codable, Identifiable, Equatable, Sendable {
         self.isOn = isOn
         self.lastRun = lastRun
         self.createdAt = createdAt
+        self.project = project
     }
+
+    /// Whose agent does it.
+    public var maker: Maker { Maker(lane: accountId) ?? .claude }
 
     /// A time missed by more than this (the Mac slept, Lanes was closed) waits for the next day.
     public static let grace: TimeInterval = 2 * 3600

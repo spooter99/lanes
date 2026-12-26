@@ -11,7 +11,7 @@ public struct StepLine: Equatable, Sendable {
 extension ToolCall {
     /// What its row says, with files named from the session's folder.
     public func line(in folder: String?, home: String? = nil) -> StepLine {
-        StepLine(verb: kind == .read && picture != nil ? "Looked at" : verb, chip: path.map { ShortPath.short($0, in: folder, home: home) } ?? chip, words: verb.isEmpty && words.isEmpty ? title : words)
+        StepLine(verb: kind == .read && picture != nil ? "Looked at" : verb, chip: path.map { ShortPath.short($0, in: folder, home: home) } ?? chip, words: verb.isEmpty && words.isEmpty ? title : LeadTools.words(self) ?? words)
     }
 
     /// Its row while it's under way.
@@ -32,7 +32,7 @@ extension ToolCall {
         case .question: return "Asking you something"
         case .plan: return "Writing a plan"
         case .sent: return "Sending you a file"
-        case .helper, .workflow, .other, .own: return title
+        case .helper, .workflow, .other, .own: return LeadTools.doing(self) ?? title
         }
     }
 }
@@ -71,12 +71,15 @@ public enum ShortPath {
 public struct AttachedFiles: Equatable, Sendable {
     public var words: String
     public var files: [String]
+    /// The agent that leads the project wrote it (`LeadWords`), not the person.
+    public var isLeads = false
 
     private static let mention = try! NSRegularExpression(pattern: #"(?<!\S)@(?:"(/[^"\n]+)"|(/[^\s"]+))"#)
 
     public init(_ text: String) {
         words = text
         files = []
+        if let said = LeadWords.read(text) { (words, isLeads) = (said, true); return }
         guard text.contains("@/") || text.contains("@\"/") else { return }
         let whole = text as NSString
         for match in Self.mention.matches(in: text, range: NSRange(location: 0, length: whole.length)).reversed() {
@@ -93,7 +96,7 @@ public struct AttachedFiles: Equatable, Sendable {
 /// An entry in its place in the conversation: how it sits under the one before it, and, on the
 /// last of a turn, what the turn came to.
 public struct ChatRow: Identifiable, Equatable, Sendable {
-    public enum Gap: Equatable, Sendable { case first, within, afterPerson, afterCommand, turn }
+    public enum Gap: Equatable, Sendable { case first, within, afterPerson, afterCommand, afterNews, turn }
 
     /// Claude's finished turn: its last words, when, and how long it took.
     public struct TurnEnd: Equatable, Sendable {
@@ -116,7 +119,7 @@ public struct ChatRow: Identifiable, Equatable, Sendable {
         var last: ChatItem?
         for index in entries.indices {
             let entry = entries[index], previous = index > entries.startIndex ? entries[index - 1] : nil
-            if entry.isPersons {
+            if entry.opensTurn {
                 if case .message(let item) = entry { asked = item.date }
                 last = nil
             } else if case .message(let item) = entry, case .text = item.body {
@@ -124,11 +127,11 @@ public struct ChatRow: Identifiable, Equatable, Sendable {
             }
             var end: TurnEnd?
             let isLast = index == entries.index(before: entries.endIndex)
-            if isLast ? !working : entries[index + 1].isPersons, !entry.isPersons, let last, case .text(let text) = last.body {
+            if isLast ? !working : entries[index + 1].opensTurn, !entry.opensTurn, let last, case .text(let text) = last.body {
                 let seconds = asked.flatMap { from in last.date.map { Int($0.timeIntervalSince(from).rounded()) } }
                 end = TurnEnd(textId: last.id, text: text, date: last.date, seconds: seconds.flatMap { $0 > 0 ? $0 : nil })
             }
-            let gap: Gap = previous == nil ? .first : entry.isPersons ? (previous!.isPersons ? .within : .turn) : previous!.isMessage ? .afterPerson : previous!.isPersons ? .afterCommand : .within
+            let gap: Gap = previous == nil ? .first : entry.opensTurn ? (previous!.opensTurn ? .within : .turn) : previous!.isMessage ? .afterPerson : previous!.isNews ? .afterNews : previous!.opensTurn ? .afterCommand : .within
             out.append(ChatRow(entry: entry, gap: gap, end: end))
         }
         return out
@@ -140,6 +143,15 @@ extension ChatEntry {
     public var isPersons: Bool {
         guard case .message(let item) = self else { return false }
         switch item.body { case .user, .command: return true; default: return false }
+    }
+
+    /// What its agent works on next begins here: the person's own, or news that Lanes told it.
+    public var opensTurn: Bool { isNews || isPersons }
+
+    /// News of a project's chats, which Lanes told its agent.
+    public var isNews: Bool {
+        if case .message(let item) = self, case .note(.report) = item.body { return true }
+        return false
     }
 
     /// Something the person wrote, not a command.

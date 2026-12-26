@@ -93,7 +93,7 @@ struct UnderWayCard: View {
 
     private func todoButton(_ todos: [TodoItem], room: Int) -> some View {
         let done = todos.filter { $0.state == .done }.count, now = todos.first { $0.state == .doing }
-        return SegmentButton(open: chat.openList == .todos, help: chat.openList == .todos ? "Hide Claude's list" : "Show Claude's list") {
+        return SegmentButton(open: chat.openList == .todos, help: chat.openList == .todos ? "Hide the to-do list" : "Show the to-do list") {
             chat.openList = chat.openList == .todos ? nil : .todos
         } label: {
             ProgressRing(share: Double(done) / Double(max(1, todos.count)))
@@ -103,7 +103,7 @@ struct UnderWayCard: View {
                 Text(Redaction.text(words.count > 42 ? words.prefix(40).trimmingCharacters(in: .whitespaces) + "…" : words)).foregroundStyle(Theme.ink).lineLimit(1).fixedSize()
             }
         }
-        .accessibilityLabel("Claude's list, \(done) of \(todos.count) done")
+        .accessibilityLabel("To-do list, \(done) of \(todos.count) done")
     }
 
     /// The site Claude is running, to look at beside the chat.

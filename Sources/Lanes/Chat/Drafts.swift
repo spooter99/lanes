@@ -4,17 +4,22 @@ import LanesCore
 /// Keeps what's written and not sent, a moment after the last key and when Lanes quits.
 @MainActor
 final class DraftKeeper {
-    private let file: URL
+    private let file: URL, others: URL?
     private var book: DraftBook
     private var saved: DraftBook
+    /// What was sent and not seen to arrive when Lanes last ended.
+    let left: [UUID: [DraftBook.Sent]]
+    /// A conversation that a Lanes from before the other makers doesn't know, so its draft is kept a second time.
+    var isApart: (UUID) -> Bool = { _ in false }
     private var due: Task<Void, Never>?
     /// When the oldest change not saved yet was made: someone who never stops typing is saved too.
     private var waiting: Date?
 
-    init(file: URL) {
-        self.file = file
+    init(file: URL, others: URL? = nil) {
+        (self.file, self.others) = (file, others)
         book = DraftBook.load(file)
-        saved = book
+        if let others { book.complete(from: DraftBook.load(others)) }
+        (saved, left) = (book, book.allSent)
         // Lanes 0.10 kept the New session page's words with its settings.
         if let old = UserDefaults.standard.string(forKey: "startDraft") {
             if book.start.isEmpty { book.start.text = old }
@@ -32,8 +37,10 @@ final class DraftKeeper {
         chat.draft = draft.text
         chat.files = Self.there(draft.files)
         chat.comments = draft.comments
-        chat.onWriting = { [weak self, id = chat.id] draft in self?.change { $0[id] = draft } }
+        chat.onWriting = { [weak self, id = chat.id] draft, sent in self?.change { ($0[id], $0[sent: id]) = (draft, sent) } }
     }
+
+    func clearSent(_ id: UUID, _ sent: [DraftBook.Sent]) { change { book in book[sent: id] = book[sent: id].filter { !sent.contains($0) } } }
 
     /// Something is written there and not sent.
     func has(_ id: UUID) -> Bool { !book[id].isEmpty }
@@ -47,6 +54,7 @@ final class DraftKeeper {
         waiting = nil
         guard book != saved else { return }
         do {
+            if let others { try book.only(isApart).save(to: others) }
             try book.save(to: file)
             saved = book
         } catch { log.error("Drafts couldn't be saved: \(error.localizedDescription)") }

@@ -3,8 +3,9 @@ import AppKit
 import LanesCore
 
 /// About a conversation, on a small card under its title: whose it is, where it works and on which
-/// branch, its model and mode, how full it is, what it changed and what still runs. All of it is
-/// known already; only the branch is read as the card opens.
+/// branch, its model and mode, how full it is, what it changed and what still runs. With another
+/// maker's agent, also how to go on with it outside Lanes. All of it is known already; only the
+/// branch is read as the card opens.
 struct SessionDetails: View {
     @Environment(AppModel.self) private var model
     let sessionId: UUID
@@ -13,12 +14,13 @@ struct SessionDetails: View {
 
     var body: some View {
         let session = model.terminals[sessionId], record = model.record(sessionId), report = model.reports[sessionId]
-        let isClaude = record?.kind == .claude
+        let maker = record?.maker ?? .claude, isClaude = record?.kind == .claude && maker == .claude
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 9) {
-                if let account = (session?.accountId ?? record?.accountId).flatMap(model.account) { whose(account) }
+                if maker != .claude { agent(maker) }
+                if let account = (session?.accountId ?? record?.accountId).flatMap(model.account) { whose(account, with: maker) }
                 if let folder = model.folder(of: sessionId) { place(folder, report) }
-                if let branch = report?.worktreeBranch ?? branch {
+                if let branch = (isClaude ? report?.worktreeBranch : nil) ?? branch {
                     line("Branch") {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(branch).truncationMode(.middle).textSelection(.enabled)
@@ -26,7 +28,7 @@ struct SessionDetails: View {
                         }
                     }
                 }
-                if isClaude { how(report) }
+                if isClaude { how(report) } else if let record, maker != .claude { how(record) }
                 if let record { line("Started") { Text(Self.when(record.createdAt)).help(ConversationDate.full(for: record.createdAt)) } }
                 if let record, model.lastActive(record).timeIntervalSince(record.createdAt) > 60 {
                     line("Last active") { Text(Self.when(model.lastActive(record))).help(ConversationDate.full(for: model.lastActive(record))) }
@@ -37,6 +39,9 @@ struct SessionDetails: View {
                 if !running.isEmpty { rule; tasks(running) }
                 if let pull = report?.pullRequest { rule; pullRequest(pull) }
                 if let record { rule; remote(record) }
+            } else if let record, maker != .claude, let own = model.ownId(record) {
+                rule
+                outside(maker, own)
             }
         }
         .cardInPopover(width: 330)
@@ -58,10 +63,52 @@ struct SessionDetails: View {
         .accessibilityElement(children: .combine)
     }
 
+    // MARK: Another maker's agent
+
+    private func agent(_ maker: Maker) -> some View {
+        line("Agent") {
+            WordButton(help: "\(maker.name)'s settings") { onClose(); model.openSettings(maker: maker) } label: {
+                HStack(spacing: 7) {
+                    MakerMark(maker: maker, size: 12)
+                    Text(maker.name)
+                    Text(maker.company).foregroundStyle(Theme.inkTertiary)
+                }
+            }
+        }
+    }
+
+    /// Its model, how hard it thinks and how freely it acts, in the program's own words.
+    @ViewBuilder private func how(_ record: SessionRecord) -> some View {
+        let session = model.crew.sessions[sessionId], check = model.crew.status(record.maker).check
+        let models = session?.models.isEmpty == false ? session!.models : check.models, chosen = session?.model ?? record.model
+        if let one = chosen == nil ? models.first(where: \.isDefault) : models.first(where: { $0.id == chosen }) {
+            let level = session?.effort ?? record.effort ?? one.usualEffort, effort = one.efforts.first { $0.id == level }
+            line("Model") { Text([one.name, effort.map { "\($0.name.lowercased()) effort" }].compactMap { $0 }.joined(separator: ", ")) }
+        } else if let chosen { line("Model") { Text(chosen) } }
+        let modes = session?.modes.isEmpty == false ? session!.modes : check.modes
+        if let mode = modes.first(where: { $0.id == session?.mode ?? record.mode }) { line("Mode") { Text(mode.name).help(mode.what) } }
+        if let session, let used = session.used, let room = session.room, room > 0 { roomUsed(min(100, Double(used) / Double(room) * 100), record.maker) }
+        changed(nil)
+    }
+
+    /// The conversation is the program's own too: its other apps and a terminal can go on with it.
+    private func outside(_ maker: Maker, _ own: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Go on with it outside Lanes").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary)
+            CommandBox(command: maker.resumeCommand(own))
+            HStack(spacing: 6) {
+                Text("In a terminal, in its folder. Lanes won't show what's said there.").font(.system(size: 12)).foregroundStyle(Theme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                CopyButton(text: own, label: "Copy its id").buttonStyle(SmallWordStyle()).fixedSize()
+            }
+        }
+    }
+
     // MARK: Whose and where
 
-    private func whose(_ account: Account) -> some View {
-        line("Account") {
+    private func whose(_ account: Account, with maker: Maker) -> some View {
+        line(maker == .claude ? "Account" : "Belongs to") {
             WordButton(help: "The account's page") { onClose(); model.openPage(.account(account.id)) } label: {
                 HStack(spacing: 7) {
                     AccountDot(color: account.color, size: 7)
@@ -88,16 +135,22 @@ struct SessionDetails: View {
             line("Model") { Text([name, report?.effort.map { "\((StartChoices.Effort(rawValue: $0)?.title ?? $0).lowercased()) effort" }].compactMap { $0 }.joined(separator: ", ")) }
         }
         if let mode = model.chats[sessionId]?.mode, model.terminals[sessionId]?.isRunning == true { line("Mode") { Text(mode.title).help(mode.what) } }
-        if let used = report?.contextUsed {
-            line("Room used") {
-                HStack(spacing: 9) {
-                    Text("\(Int(used.rounded()))%").monospacedDigit()
-                    Capsule().fill(Theme.selected).frame(width: 84, height: 4)
-                        .overlay(alignment: .leading) { Capsule().fill(UseBar.colour(used)).frame(width: max(used > 0 ? 4 : 0, 84 * used / 100)) }
-                }
+        if let used = report?.contextUsed { roomUsed(used, .claude) }
+        changed(report)
+    }
+
+    private func roomUsed(_ used: Double, _ maker: Maker) -> some View {
+        line("Room used") {
+            HStack(spacing: 9) {
+                Text("\(Int(used.rounded()))%").monospacedDigit()
+                Capsule().fill(Theme.selected).frame(width: 84, height: 4)
+                    .overlay(alignment: .leading) { Capsule().fill(UseBar.colour(used)).frame(width: max(used > 0 ? 4 : 0, 84 * used / 100)) }
             }
-            .help("How much of what Claude can keep in mind this conversation takes. When it's full, Claude sums up the earlier part and carries on.")
         }
+        .help("How much of what \(maker.name) can keep in mind this conversation takes. When it's full, \(maker.name) sums up the earlier part and carries on.")
+    }
+
+    @ViewBuilder private func changed(_ report: SessionReport?) -> some View {
         let changes = model.chats[sessionId]?.changes ?? []
         if !changes.isEmpty {
             line("Changes") {

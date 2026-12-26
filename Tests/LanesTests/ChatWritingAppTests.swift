@@ -20,8 +20,9 @@ extension AppModelTests {
         chat.files = [picture, home.url.appendingPathComponent("gone.png")]
         chat.comments = [LineComment(on: change, at: 0, words: "Why?")]
         // Not on every key: a moment after the last one.
-        #expect(!FileManager.default.fileExists(atPath: home.paths.draftsFile.path))
-        try await wait("saved") { FileManager.default.fileExists(atPath: home.paths.draftsFile.path) }
+        func isSaved() -> Bool { (try? String(contentsOf: home.paths.draftsFile, encoding: .utf8))?.contains("Half a thought") == true }
+        #expect(!isSaved())
+        try await wait("saved") { isSaved() }
         chat.draft = "Half a thought, and the rest"
         model.prepareToQuit()
         await model.finishQuitting(limit: 5)
@@ -150,9 +151,9 @@ extension AppModelTests {
         model.askOnTheSide("everything about it?", in: id)
         try await wait("its screen") { chat.terminalShown }
         #expect(chat.side.last?.state == .onScreen && chat.screen?.command == "/btw")
-        try await Task.sleep(nanoseconds: 800_000_000)
-        model.terminals[id]?.terminal.send(txt: "\u{1b}")
-        try await wait("the card to close") { !chat.terminalShown }
+        // As long as reading it takes at least: Lanes looks at that screen now and then, and on a busy Mac less often.
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        try await press("\u{1b}", in: model, id, until: "the card to close") { !chat.terminalShown }
 
         // Said right behind a question: it doesn't land on the answer's screen.
         model.askOnTheSide("and the tax?", in: id)
@@ -183,12 +184,12 @@ extension AppModelTests {
         #expect(chat.terminalShown && chat.screen?.about?.contains("Make it a longer page") == true)
         let terminal = try #require(model.terminals[id]?.terminal)
         try await wait("the list") { model.screen(id).contains { $0.text.contains("Enter to continue") } }
-        try await Task.sleep(nanoseconds: 700_000_000)
-        terminal.send(txt: "\r")
-        try await wait("the choices") { model.screen(id).contains { $0.text.contains("Restore conversation") } }
+        // As long as choosing takes: Lanes looks at that screen now and then, and on a busy Mac less often.
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        try await press("\r", in: model, id, until: "the choices") { model.screen(id).contains { $0.text.contains("Restore conversation") } }
         terminal.send(txt: "\r")
         // The card closes by itself, and the words are in Lanes' box, not in Claude Code's.
-        try await wait("back in the chat") { !chat.terminalShown }
+        try await wait("back in the chat", seconds: 25) { !chat.terminalShown }
         #expect(chat.draft == "Make it a longer page\nwith a footer")
         #expect(chat.wentBackTo == chat.entries.filter(\.isMessage).last?.id)
         try await wait("an empty prompt") { model.typedInPrompt(id) == "" }

@@ -31,6 +31,14 @@ public struct ChatTranscript: Equatable, Sendable {
     private var positions: [String: Int] = [:]
     /// Where each tool call is, for its result.
     private var calls: [String: Int] = [:]
+    /// The first item that isn't as it was before the last look at the file (`items.count` when only nothing or more came).
+    public var changedFrom: Int { touched.from }
+    private var touched = Touched()
+    /// How it came to be what it is, which says nothing about what it is.
+    private struct Touched: Equatable, Sendable {
+        var from = 0
+        static func == (a: Touched, b: Touched) -> Bool { true }
+    }
 
     /// The longest output kept for a step.
     static let maxOutput = 24_000
@@ -45,7 +53,7 @@ public struct ChatTranscript: Equatable, Sendable {
         defer { try? handle.close() }
         var result = self
         guard let size = try? handle.seekToEnd() else { return self }
-        if size < result.offset || !result.goesOn(in: handle) { result = ChatTranscript(ofHelper: ofHelper) }
+        if size < result.offset || !result.goesOn(in: handle) { result = ChatTranscript(ofHelper: ofHelper) } else { result.touched.from = result.items.count }
         if let newest, result.offset == 0, size > newest {
             guard (try? handle.seek(toOffset: size - newest)) != nil else { return result }
             var skipped: UInt64 = 0
@@ -97,7 +105,7 @@ public struct ChatTranscript: Equatable, Sendable {
         defer { if let id { positions[id] = items.count } }
         // What an agent is asked: anything before it is what it was told of the conversation it comes from.
         if ofHelper, type == "user", o["brief"] != nil {
-            if calls.isEmpty { items = [] }
+            if calls.isEmpty { items = []; touched.from = 0 }
             let text = AgentReport.brief(Self.prompt((o["message"] as? [String: Any])?["content"]).0)
             if !text.isEmpty { items.append(ChatItem(id: id ?? UUID().uuidString, date: date, body: .user(text: text, images: []))) }
             return
@@ -115,7 +123,7 @@ public struct ChatTranscript: Equatable, Sendable {
             let (text, images) = Self.prompt(a["prompt"])
             ended(text, date)
             guard !text.hasPrefix("<task-notification>"), !text.isEmpty || !images.isEmpty else { return }
-            items.append(ChatItem(id: id ?? UUID().uuidString, date: date, body: .user(text: text, images: images)))
+            items.append(ChatItem(id: id ?? UUID().uuidString, date: date, body: .said(text, images: images)))
         case "system":
             if (o["subtype"] as? String)?.contains("compact_boundary") == true {
                 items.append(ChatItem(id: id ?? UUID().uuidString, date: date, body: .note(.summarised)))
@@ -143,6 +151,7 @@ public struct ChatTranscript: Equatable, Sendable {
         if let output = Self.tag("local-command-stdout", in: text) ?? Self.tag("local-command-stderr", in: text) {
             // What the last slash command said.
             if let last = items.indices.last, case .command(let name, "") = items[last].body {
+                touched.from = min(touched.from, last)
                 items[last].body = .command(name: name, output: Self.plain(output))
             }
             return
@@ -155,7 +164,7 @@ public struct ChatTranscript: Equatable, Sendable {
         }
         guard !text.isEmpty || !images.isEmpty, !text.hasPrefix("<task-notification>"), !text.hasPrefix("<local-command-caveat>") else { return }
         goBack(to: o["parentUuid"] as? String)
-        items.append(ChatItem(id: id, date: date, body: .user(text: text, images: images)))
+        items.append(ChatItem(id: id, date: date, body: .said(text, images: images)))
     }
 
     /// A message whose parent is an earlier one: the person went back (/rewind, or edited a message),
@@ -167,6 +176,7 @@ public struct ChatTranscript: Equatable, Sendable {
             switch $0.body { case .user, .text: return true; default: return false }
         }) else { return }
         items.removeSubrange(position...)
+        touched.from = min(touched.from, position)
         calls = calls.filter { $0.value < position }
     }
 
@@ -176,7 +186,7 @@ public struct ChatTranscript: Equatable, Sendable {
             let itemId = index == 0 ? id : "\(id)-\(index)"
             switch block["type"] as? String {
             case "text":
-                let text = (block["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = (block["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).own
                 guard !text.isEmpty, text != "No response requested." else { continue }
                 items.append(ChatItem(id: itemId, date: date, body: o["isApiErrorMessage"] as? Bool == true ? .note(.error(text)) : .text(text)))
             case "thinking":
@@ -282,10 +292,10 @@ public struct ChatTranscript: Equatable, Sendable {
         guard let toolId = block["tool_use_id"] as? String, let index = calls[toolId], items.indices.contains(index),
               case .tool(var call) = items[index].body else { return }
         call.state = block["is_error"] as? Bool == true ? .failed : .done
-        var output = Self.text(block["content"])
+        var output = Self.text(block["content"]).own
         let info = details as? [String: Any]
         if call.kind == .command, let stdout = info?["stdout"] as? String {
-            output = [stdout, info?["stderr"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            output = [stdout, info?["stderr"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: "\n").own
         }
         call.output = Self.clip(Self.plain(output))
         call.picture = SeenPicture.read(block["content"])
@@ -313,6 +323,7 @@ public struct ChatTranscript: Equatable, Sendable {
         }
         if let task = answered(toolId, call, info, output, date) { call.task = task }
         items[index].body = .tool(call)
+        touched.from = min(touched.from, index)
     }
 
     // MARK: Text
@@ -352,14 +363,11 @@ public struct ChatTranscript: Equatable, Sendable {
 
     /// Without colour codes and other terminal control sequences.
     public static func plain(_ text: String) -> String {
-        guard text.utf8.contains(0x1B) else { return text }
+        guard text.contains(byte: 0x1B) else { return text }
         return text.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]|\u{1B}\\][^\u{07}\u{1B}]*(\u{07}|\u{1B}\\\\)", with: "", options: .regularExpression)
     }
 
-    static func clip(_ text: String) -> String {
-        guard text.count > maxOutput else { return text }
-        return text.prefix(maxOutput * 3 / 4) + "\n… \(text.count - maxOutput) characters left out …\n" + text.suffix(maxOutput / 4)
-    }
+    static func clip(_ text: String) -> String { text.clipped(to: maxOutput) }
 
     static func date(_ text: String) -> Date? {
         (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) ?? (try? Date(text, strategy: .iso8601))

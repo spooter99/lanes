@@ -24,7 +24,7 @@ struct AddMenu: View {
                 Button("Add the copied picture", systemImage: "photo.on.rectangle") { if let picture = PastedPicture.save(from: .general) { files.append(picture) }; focus() }
             }
             if folder != nil { Button("Name a file in this project", systemImage: "at") { write("@") } }
-            if chat != nil { Button("Let Claude use another folder…", systemImage: "folder.badge.plus", action: addFolder) }
+            if let chat, model.maker(of: chat.id) == .claude { Button("Let Claude use another folder…", systemImage: "folder.badge.plus", action: addFolder) }
             Divider()
             Button("Commands", systemImage: "slash.circle") { text = "/" + text.drop { $0 == "/" }; focus() }
             if !skills.isEmpty {
@@ -63,7 +63,7 @@ struct AddMenu: View {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.message = "Choose files, pictures or folders for Claude to look at"
+        panel.message = "Choose files, pictures or folders to look at"
         panel.prompt = "Add"
         if let folder { panel.directoryURL = folder }
         if panel.runModal() == .OK { for url in panel.urls where !files.contains(url) { files.append(url) } }

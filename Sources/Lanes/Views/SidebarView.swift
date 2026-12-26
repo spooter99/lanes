@@ -10,10 +10,15 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.lanesGlass) private var glass
     let onAddAccount: () -> Void
+    /// The row that's being brought into view, and what scrolls.
+    @State private var sought: UUID?
+    @State private var scroll: NSScrollView?
     /// Accounts folded away, by id: they stay so next time.
     @AppStorage("foldedAccounts") private var folded = ""
     /// Pinned ones and projects folded away, a line for each.
     @AppStorage("foldedGroups") private var foldedGroups = ""
+    /// Projects whose chats show, by id.
+    @AppStorage("openProjects") private var openProjects = ""
     /// Groups showing all their conversations, not just the first few.
     @State private var showingAll: Set<ConversationGroup.Kind> = []
     /// The row the arrow keys are on, while the sidebar has the keyboard.
@@ -31,22 +36,25 @@ struct SidebarView: View {
                 NavRow(title: "New session", systemImage: "square.and.pencil", hint: "⌘N", active: model.selectedSessions.isEmpty && model.page == .newSession) {
                     model.openNewSession()
                 }
-                .disabled(model.accounts.isEmpty)
+                .disabled(!model.hasAnyone)
                 NavRow(title: "Search", systemImage: "magnifyingglass", hint: "⌘K", active: false) { model.showPalette = true }
                     .help("Find a conversation, a folder or an action")
+                NavRow(title: "Projects", systemImage: "square.stack.3d.up", active: model.selectedSessions.isEmpty && model.page == .projects) { model.openPage(.projects) }
+                    .help("Streams of work, each with one place to talk to it")
                 NavRow(title: "Scheduled", systemImage: "calendar", active: model.selectedSessions.isEmpty && model.page == .schedules) { model.openPage(.schedules) }
-                    .disabled(model.accounts.isEmpty)
+                    .disabled(!model.hasAnyone)
                 NavRow(title: "Other computers", systemImage: "laptopcomputer", active: model.selectedSessions.isEmpty && model.page == .remote) { model.openPage(.remote) }
                     .help("Your accounts' sessions that run somewhere else").disabled(model.accounts.isEmpty)
             }
             .padding(.bottom, 8)
 
-            if !model.records.isEmpty { ListHeading().padding(.bottom, 2) }
+            // With projects, each of the two has its heading in the list itself.
+            if !model.records.isEmpty, model.projectsInSidebar.isEmpty { ListHeading().padding(.bottom, 2) }
             list
 
             if !model.resumable.isEmpty { ResumeBar().padding(.horizontal, 8).padding(.top, 8) }
             HStack(spacing: 0) {
-                NavRow(title: "Accounts", systemImage: "person.2", active: model.selectedSessions.isEmpty && ![.newSession, .schedules, .remote].contains(model.page) && !showsHistory, quiet: true) {
+                NavRow(title: "Accounts", systemImage: "person.2", active: model.selectedSessions.isEmpty && ![.newSession, .schedules, .remote, .projects].contains(model.page) && !showsHistory && model.shownProject == nil, quiet: true) {
                     model.openPage(.home)
                 }
                 Button { model.openSettings() } label: { Image(systemName: "gearshape") }
@@ -69,13 +77,15 @@ struct SidebarView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: glass ? [] : .sectionHeaders) {
+                    ScrollFinder { scroll = $0 }.frame(height: 0)
                     // One that's already open asks where you're looking; the list doesn't move down to say so again.
                     if !waiting.isEmpty { NeedsYouList(waiting: waiting).padding(.horizontal, 8).padding(.bottom, 8) }
-                    if model.accounts.isEmpty { MoreRow(title: "Add an account", action: onAddAccount) }
+                    if model.accounts.isEmpty, model.makersShown.isEmpty { MoreRow(title: "Add an account", action: onAddAccount) }
                     if !model.remoteSessions.isEmpty, !how.runningOnly {
                         ForEach(model.remoteSessions, id: \.session) { RemoteSessionRow(account: $0.account, session: $0.session) }
                         Color.clear.frame(height: 10)
                     }
+                    projects
                     ForEach(groups) { group in
                         Section {
                             if !isFolded(group.kind) { conversations(in: group, how: how) }
@@ -86,14 +96,19 @@ struct SidebarView: View {
                     }
                     if how.runningOnly {
                         if groups.isEmpty { nothingRuns }
+                    } else if groups.isEmpty, !model.makersShown.isEmpty {
+                        // Nobody's lane is there yet, and with it the way to what an agent did before Lanes.
+                        MoreRow(title: "Earlier conversations") { model.openPage(.history(nil)) }
                     } else if how.grouping != .account {
                         // What Claude Code has saved beyond this list, of every account.
-                        let earlier = model.accounts.reduce(0) { $0 + model.earlierCount($1.id) }
+                        let earlier = model.accounts.reduce(0) { $0 + model.earlierCount($1.id) } + model.makersShown.reduce(0) { $0 + model.earlier(of: $1).count }
                         if earlier > 0 { MoreRow(title: "\(earlier) earlier") { model.openPage(.history(nil)) } }
                     }
                 }
             }
-            .scrollIndicators(.never)
+            .scrollIndicators(.never).coordinateSpace(.named(Self.space))
+            // A row that's scrolled to stands clear of the fade.
+            .safeAreaPadding(.bottom, 14)
             // Rows fade out at the foot of the list rather than being cut.
             .overlay(alignment: .bottom) { if !glass { Fade(color: Theme.chrome, height: 16).rotationEffect(.degrees(180)) } }
             // By Tab, not by a click: after a click the cursor belongs in the conversation.
@@ -108,26 +123,67 @@ struct SidebarView: View {
             .onKeyPress(keys: [.return, .space]) { press in
                 guard let cursor, !isRenaming else { return .ignored }
                 if press.modifiers.isSuperset(of: [.command, .option]) { model.openInOwnWindow(cursor) }
-                else if !press.modifiers.isDisjoint(with: [.command, .option]) { model.showBeside(cursor) } else { model.show(cursor) }
+                else if !press.modifiers.isDisjoint(with: [.command, .option]) { model.showBeside(cursor) } else { model.openRow(cursor) }
                 return .handled
             }
-            .onChange(of: hasKeyboard) { _, has in cursor = has && !isRenaming ? model.selectedSessions.first ?? visible.first : nil }
+            .onChange(of: hasKeyboard) { _, has in cursor = has && !isRenaming ? model.selectedSessions.first ?? model.shownProject?.id ?? visible.first : nil }
             .onChange(of: model.selectedSessions) { old, new in
                 // Without an animation: one that's still running while the window changes size sends
                 // macOS round in circles laying the window out, until it gives up and quits Lanes.
-                if let opened = new.first(where: { !old.contains($0) }) { proxy.scrollTo(opened) }
+                if let opened = new.first(where: { !old.contains($0) }) {
+                    bring(opened, proxy)
+                    // What stands under another isn't shown without it.
+                    if let head = model.record(opened)?.beside { bring(head, proxy) }
+                }
             }
             .onHover { model.holdOrder = $0 }
             .accessibilityLabel("Conversations")
         }
     }
 
-    private var waiting: [SessionRecord] { model.waiting.filter { !model.selectedSessions.contains($0.id) } }
+    /// The projects, each with its chats folded under it.
+    @ViewBuilder private var projects: some View {
+        let list = model.projectsInSidebar
+        if !list.isEmpty {
+            ProjectsHeading()
+            ForEach(list) { project in
+                let folded = !openProjects.contains(project.id.uuidString), row = model.row(of: project)
+                ProjectRow(project: project, folded: folded, cursor: cursor == row) { foldChats(of: project) }.id(row)
+                let shown = projectChats(project)
+                ForEach(shown, id: \.self) { id in ConversationRow(id: id, cursor: cursor == id, inProject: true) { open(id) }.id(id) }
+                if !folded {
+                    let chats = model.listedChats(in: project)
+                    if shown.count < chats.count { MoreRow(title: "Show all \(chats.count)") { model.openOverview(project.id, at: .chats) } }
+                }
+            }
+            Color.clear.frame(height: 10)
+            if !model.records.isEmpty { ListHeading().padding(.bottom, 2) }
+        }
+    }
+
+    /// The ones to show under it; folded, only one that's open.
+    private func projectChats(_ project: LanesProject) -> [UUID] {
+        let ids = model.listedChats(in: project).map(\.id)
+        guard openProjects.contains(project.id.uuidString) else { return ids.filter(model.selectedSessions.contains) }
+        guard ids.count > shortList + 1 else { return ids }
+        return ids.enumerated().filter { $0.offset < shortList || model.isRunning($0.element) || model.selectedSessions.contains($0.element) || model.isUnread($0.element) }.map(\.element)
+    }
+
+    private func foldChats(of project: LanesProject) {
+        let id = project.id.uuidString
+        openProjects = openProjects.contains(id) ? openProjects.replacingOccurrences(of: id + " ", with: "") : openProjects + id + " "
+    }
+
+    private var waiting: [SessionRecord] { model.waiting.filter { !model.selectedSessions.contains($0.id) && !model.chatsInPanes.contains($0.id) } }
 
     @ViewBuilder private func header(_ group: ConversationGroup) -> some View {
         switch group.kind {
         case .account(let id):
-            if let account = model.account(id) { AccountHeader(account: account, folded: isFolded(group.kind)) { fold(group.kind) } }
+            if let account = model.account(id) {
+                AccountHeader(account: account, folded: isFolded(group.kind)) { fold(group.kind) }
+            } else if let maker = Maker(lane: id) {
+                AgentHeader(maker: maker, folded: isFolded(group.kind)) { fold(group.kind) }
+            }
         case .all: EmptyView()
         case .pinned, .project, .day: GroupHeader(group: group, folded: isFolded(group.kind)) { fold(group.kind) }
         }
@@ -135,22 +191,35 @@ struct SidebarView: View {
 
     @ViewBuilder private func conversations(in group: ConversationGroup, how: SidebarArrangement) -> some View {
         let ids = shown(group)
-        // Under its account's own name, a conversation doesn't repeat whose it is.
-        let showsAccount = if case .account = group.kind { false } else { model.accounts.count > 1 }
-        ForEach(ids, id: \.self) { id in
-            ConversationRow(id: id, cursor: cursor == id, showsAccount: showsAccount) { open(id) }.id(id)
+        let lane: UUID? = if case .account(let id) = group.kind { id } else { nil }
+        ForEach(rows(ids, in: group), id: \.id) { row in
+            ConversationRow(id: row.id, cursor: cursor == row.id, lane: lane, under: row.under, more: row.more) { open(row.id) }.id(row.id)
+                .background { if sought == row.id, !glass { Color.clear.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { uncover($0) } } }
         }
         if showingAll.contains(group.kind) || ids.count < group.ids.count { showMore(group.kind, hidden: group.ids.count - ids.count) }
         if case .account(let id) = group.kind, !how.runningOnly {
             let earlier = model.earlierCount(id)
             if group.ids.isEmpty, earlier == 0 {
-                Text(model.records.contains { $0.accountId == id } ? "All pinned, above" : "No conversations yet").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary)
+                let own = model.records.filter { $0.accountId == id }
+                Text(own.isEmpty ? "No conversations yet" : own.allSatisfy(\.pinned) ? "All pinned, above" : own.contains { $0.project != nil } ? "All in projects, above" : "All above, beside others").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary)
                     .padding(.leading, SidebarMetrics.textStart).frame(height: 24)
             }
             // What Claude Code has saved beyond this list: from before Lanes, Terminal or the Claude app.
             if earlier > 0, showingAll.contains(group.kind) || ids.count == group.ids.count {
                 MoreRow(title: "\(earlier) earlier") { model.openPage(.history(id)) }
+            } else if let maker = Maker(lane: id), model.crew.earlier[maker]?.readAt == nil, model.crew.status(maker).isReady, ids.count == group.ids.count {
+                // How many isn't known until its program is asked, which happens as the page opens.
+                MoreRow(title: "Earlier…") { model.openPage(.history(id)) }
             }
+        }
+    }
+
+    /// Each with the one it stands under, if any, and whether another comes after it there.
+    private func rows(_ ids: [UUID], in group: ConversationGroup) -> [(id: UUID, under: UUID?, more: Bool)] {
+        var head: UUID?
+        return ids.enumerated().map { n, id in
+            guard group.under.contains(id) else { head = id; return (id, nil, false) }
+            return (id, head, ids.indices.contains(n + 1) && group.under.contains(ids[n + 1]))
         }
     }
 
@@ -185,15 +254,36 @@ struct SidebarView: View {
         }
     }
 
+    /// A row that's sought is `y` below the list's top, where a heading may be.
+    private func uncover(_ y: CGFloat) {
+        guard y < SidebarMetrics.heading, let scroll else { return }
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, clip.bounds.minY + y - SidebarMetrics.heading)))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    private static let space = "conversations"
+
     private func move(_ step: Int, _ proxy: ScrollViewProxy) {
         let rows = visible
         guard !rows.isEmpty else { return }
         let next = cursor.flatMap(rows.firstIndex).map { min(rows.count - 1, max(0, $0 + step)) } ?? (step > 0 ? 0 : rows.count - 1)
         cursor = rows[next]
-        proxy.scrollTo(rows[next])
+        bring(rows[next], proxy)
     }
 
-    private var visible: [UUID] { model.sidebarGroups.filter { !isFolded($0.kind) }.flatMap(shown) }
+    /// Scrolls a row into view, and out from under the heading that stays at the top.
+    private func bring(_ id: UUID, _ proxy: ScrollViewProxy) {
+        sought = id
+        proxy.scrollTo(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if sought == id { sought = nil } }
+    }
+
+    private var visible: [UUID] {
+        model.projectsInSidebar.flatMap { [model.row(of: $0)] + projectChats($0) } + visibleInGroups
+    }
+
+    private var visibleInGroups: [UUID] { model.sidebarGroups.filter { !isFolded($0.kind) }.flatMap(shown) }
 
     /// An account's or a project's first few, plus any further down that are running, open or not
     /// looked at yet. Days are read down the page, so they show whole.
@@ -203,7 +293,7 @@ struct SidebarView: View {
         case .account, .project: break
         }
         guard !showingAll.contains(group.kind) else { return group.ids }
-        return group.shortened(to: shortList) { model.terminals[$0]?.isRunning == true || model.selectedSessions.contains($0) || model.isUnread($0) }
+        return group.shortened(to: shortList) { model.isRunning($0) || model.selectedSessions.contains($0) || model.isUnread($0) }
     }
 
     private func showMore(_ kind: ConversationGroup.Kind, hidden: Int) -> some View {
@@ -238,6 +328,23 @@ struct SidebarView: View {
         case .project(let path): path
         case .account, .day, .all: nil
         }
+    }
+}
+
+/// Over the projects. Under the pointer: a new one.
+private struct ProjectsHeading: View {
+    @Environment(AppModel.self) private var model
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("Projects").font(.system(size: 12)).foregroundStyle(Theme.inkTertiary).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            Button { model.makeProject() } label: { Image(systemName: "plus").font(.system(size: 12)) }
+                .buttonStyle(BarButtonStyle(size: CGSize(width: 24, height: 22))).help("New project (⌥⌘N)").accessibilityLabel("New project").opacity(hovering ? 1 : 0)
+        }
+        .padding(.leading, SidebarMetrics.iconStart).padding(.trailing, 2).frame(height: 24).contentShape(Rectangle())
+        .padding(.horizontal, 8).padding(.bottom, 2).onHover { hovering = $0 }
     }
 }
 
@@ -298,18 +405,36 @@ struct ArrangementChoices: View {
     }
 }
 
+/// From the conversation above, down to the row and in to it; and on to the next one there.
+private struct UnderLine: Shape {
+    let goesOn: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let x = rect.midX.rounded() + 0.5, y = rect.midY.rounded() + 0.5, turn: CGFloat = 5
+        path.move(to: CGPoint(x: x, y: rect.minY))
+        path.addLine(to: CGPoint(x: x, y: y - turn))
+        path.addQuadCurve(to: CGPoint(x: x + turn, y: y), control: CGPoint(x: x, y: y))
+        path.addLine(to: CGPoint(x: rect.maxX + 2, y: y))
+        if goesOn { path.move(to: CGPoint(x: x, y: y - turn)); path.addLine(to: CGPoint(x: x, y: rect.maxY)) }
+        return path
+    }
+}
+
 /// Every row's icon sits in one column and its text starts on one line.
 enum SidebarMetrics {
     static let row: CGFloat = 28
     static let icon: CGFloat = 16
     static let iconStart: CGFloat = 6
     static let gap: CGFloat = 7
+    /// An account's name, which stays at the top while its conversations scroll by.
+    static let heading: CGFloat = 28
     /// From the sidebar's edge: the row's margin, then the icon's column.
     static let textStart: CGFloat = 8 + iconStart + icon + gap
 }
 
 /// A row's fill: open, under the pointer, or where the arrow keys are.
-private struct RowFill: ViewModifier {
+struct RowFill: ViewModifier {
     var selected = false
     var hovering = false
     var cursor = false
@@ -380,7 +505,7 @@ private struct NavRow: View {
     }
 }
 
-private struct MoreRow: View {
+struct MoreRow: View {
     let title: String
     let action: () -> Void
     @State private var hovering = false
@@ -519,6 +644,8 @@ private struct GroupHeader: View {
             }
             Spacer(minLength: 2)
             if let project, hovering {
+                Menu { Button("Make a Project From This Folder…") { model.makeProject(from: URL(fileURLWithPath: project, isDirectory: true)) } } label: { Image(systemName: "ellipsis").font(.system(size: 12)) }
+                    .menuStyle(.button).menuIndicator(.hidden).fixedSize().buttonStyle(BarButtonStyle(size: CGSize(width: 24, height: 22))).accessibilityLabel("More for \(group.title)")
                 Button { start(project) } label: { Image(systemName: "plus").font(.system(size: 12)) }
                     .buttonStyle(BarButtonStyle(size: CGSize(width: 24, height: 22)))
                     .help("New session in \(model.paths.displayPath(project))").accessibilityLabel("New session in \(group.title)")
@@ -532,7 +659,8 @@ private struct GroupHeader: View {
         .onTapGesture { if folds { onFold() } }
         .padding(.horizontal, 8)
         .background { if !glass { Rectangle().fill(Theme.chrome) } }
-        .onHover { hovering = $0 }
+        .onHoverHoldingMenus($hovering)
+        .contextMenu { if let project { Button("Make a Project From This Folder…") { model.makeProject(from: URL(fileURLWithPath: project, isDirectory: true)) } } }
         .help(project.map { model.paths.displayPath($0) } ?? "")
         .accessibilityElement(children: .contain).accessibilityLabel(group.title).accessibilityAddTraits(.isHeader)
         .accessibilityActions { if folds { Button(folded ? "Show conversations" : "Hide conversations", action: onFold) } }
@@ -550,14 +678,14 @@ private struct GroupHeader: View {
 }
 
 /// What's going on among folded conversations: the most pressing of them.
-private struct FoldedMark: View {
+struct FoldedMark: View {
     @Environment(AppModel.self) private var model
     let ids: [UUID]
 
     var body: some View {
-        let marks = ids.map { model.mark($0) }
-        if let mark = marks.first(where: { if case .needsYou = $0 { true } else { false } }) ?? marks.first(where: { $0 == .working }) ?? marks.first(where: \.isLoud) {
-            MarkIcon(mark: mark).padding(.trailing, 6)
+        let marks = ids.map { (id: $0, mark: model.mark($0)) }
+        if let one = marks.first(where: { if case .needsYou = $0.mark { true } else { false } }) ?? marks.first(where: { $0.mark == .working }) ?? marks.first(where: \.mark.isLoud) {
+            MarkIcon(mark: one.mark, maker: model.maker(of: one.id)).padding(.trailing, 6)
         }
     }
 }
@@ -565,11 +693,12 @@ private struct FoldedMark: View {
 /// A conversation's state as a small shape at the end of its row.
 struct MarkIcon: View {
     let mark: ConversationMark
+    var maker = Maker.claude
 
     var body: some View {
         Group {
             switch mark {
-            case .working: ActivityIndicator(activity: .working, size: 11)
+            case .working: ActivityIndicator(activity: .working, size: 11, maker: maker)
             case .needsYou(let what): ActivityIndicator(activity: .needsYou(what), size: 11)
             case .finished: ActivityIndicator(activity: .unseen, size: 11)
             case .unread: Circle().fill(Theme.ink).frame(width: 7, height: 7).help("Unread").accessibilityLabel("Unread")
@@ -591,12 +720,7 @@ struct LowUsage: View {
 
     var body: some View {
         if let usage, let (name, window) = lowest(usage) {
-            let left = max(0, 100 - window.usedPercent)
-            Text(left < 0.5 ? "Used up" : "\(Int(left.rounded()))% left")
-                .font(.system(size: 11)).monospacedDigit()
-                .foregroundStyle(left <= 10 ? AnyShapeStyle(Theme.caution) : AnyShapeStyle(Theme.inkTertiary))
-                .padding(.trailing, 6)
-                .help("\(name): \(left < 0.5 ? "used up" : "\(Int(left.rounded()))% left")\(window.resetsAt.map { ", resets \(UsageLeftPill.when($0))" } ?? ""). \(UsageLeftPill.reported(usage.updatedAt))")
+            LeftWords(left: max(0, 100 - window.usedPercent), name: name, resetsAt: window.resetsAt, note: UsageLeftPill.reported(usage.updatedAt))
         }
     }
 
@@ -607,13 +731,36 @@ struct LowUsage: View {
     }
 }
 
+/// The words themselves, for any agent's limit.
+struct LeftWords: View {
+    let left: Double
+    let name: String
+    let resetsAt: Date?
+    var note = ""
+
+    var body: some View {
+        let words = left < 0.5 ? "Used up" : "\(Int(left.rounded()))% left"
+        Text(words)
+            .font(.system(size: 11)).monospacedDigit()
+            .foregroundStyle(left <= 10 ? AnyShapeStyle(Theme.caution) : AnyShapeStyle(Theme.inkTertiary))
+            .padding(.trailing, 6)
+            .help("\(name): \(words.lowercased())\(resetsAt.map { ", resets \(UsageLeftPill.when($0))" } ?? ""). \(note)")
+    }
+}
+
 /// A conversation (or a terminal) in the sidebar: its name, then how it's doing.
 struct ConversationRow: View {
     @Environment(AppModel.self) private var model
     let id: UUID
     var cursor = false
-    /// Its account's dot in front: the heading above doesn't say whose it is.
-    var showsAccount = false
+    /// The account's or agent's group it's in, whose heading says whose it is already.
+    var lane: UUID?
+    /// The conversation it stands under: it helps beside that one, or began together with it.
+    var under: UUID?
+    /// Another one stands under that too, right after this row.
+    var more = false
+    /// Under its project: its agent's mark in front.
+    var inProject = false
     let onOpen: () -> Void
     @State private var hovering = false
 
@@ -622,30 +769,30 @@ struct ConversationRow: View {
         let mark = model.mark(id, record: record)
         let elsewhere = record.map(model.openElsewhere) ?? false
         let selected = model.selectedSessions.contains(id)
-        let account = model.terminals[id]?.accountId ?? record?.accountId
+        let whose = model.whose(record, shell: model.terminals[id])
         Group {
             if BarState.shared.renamingRow == id {
                 HStack(spacing: 0) {
-                    leading(account, record)
+                    leading(whose)
                     RenameField(id: id) { if BarState.shared.renamingRow == id { BarState.shared.renamingRow = nil } }.font(.system(size: 13))
                 }
                 .padding(.leading, SidebarMetrics.iconStart).padding(.trailing, 8)
                 .modifier(RowFill(selected: true, cursor: true))
             } else {
-                button(record, mark, account, selected: selected, elsewhere: elsewhere)
+                button(record, mark, whose, selected: selected, elsewhere: elsewhere)
             }
         }
         .onHoverHoldingMenus($hovering)
     }
 
-    private func button(_ record: SessionRecord?, _ mark: ConversationMark, _ account: UUID?, selected: Bool, elsewhere: Bool) -> some View {
-        let title = model.title(of: id), pinned = record?.pinned == true
-        let value = state(mark, elsewhere: elsewhere) + ", " + model.displayName(account) + (pinned ? ", pinned" : "")
+    private func button(_ record: SessionRecord?, _ mark: ConversationMark, _ whose: Whose?, selected: Bool, elsewhere: Bool) -> some View {
+        let title = title(whose), pinned = record?.pinned == true
+        let value = state(mark, elsewhere: elsewhere) + ", " + model.name(whose) + (under.map { ", with " + model.title(of: $0) } ?? "") + (pinned ? ", pinned" : "")
         let traits: AccessibilityTraits = selected ? [.isButton, .isSelected] : .isButton
         // In parts: as one expression it takes the compiler seconds, and some give up.
-        let row = Button(action: onOpen) { words(title, record, mark, account, selected: selected, elsewhere: elsewhere) }
+        let row = Button(action: onOpen) { words(title, mark, whose, selected: selected, elsewhere: elsewhere) }
             .buttonStyle(.plain)
-            .overlay(alignment: .trailing) { if hovering { more } }
+            .overlay(alignment: .trailing) { if hovering { moreButton } }
             .contextMenu { menu }
             .help(helpText(title, record, mark, elsewhere: elsewhere))
         return row
@@ -656,11 +803,18 @@ struct ConversationRow: View {
             .accessibilityAction(named: Text(pinned ? "Unpin" : "Pin")) { if let record { model.setPinned(id, !record.pinned) } }
     }
 
-    private func words(_ title: String, _ record: SessionRecord?, _ mark: ConversationMark, _ account: UUID?, selected: Bool, elsewhere: Bool) -> some View {
+    /// Its name. Of several that began with the same words, the ones under the first go by their agent.
+    private func title(_ whose: Whose?) -> String {
+        let title = model.title(of: id)
+        guard let under, let whose, title == model.title(of: under) else { return title }
+        return model.name(whose)
+    }
+
+    private func words(_ title: String, _ mark: ConversationMark, _ whose: Whose?, selected: Bool, elsewhere: Bool) -> some View {
         let quiet = model.activity(of: id) == .stopped && !mark.isLoud && !selected && !hovering
         let ink: AnyShapeStyle = quiet ? AnyShapeStyle(Theme.inkSecondary) : AnyShapeStyle(Theme.ink)
         return HStack(spacing: 0) {
-            leading(account, record)
+            leading(whose)
             Text(title).font(.system(size: 13, weight: mark.isLoud ? .medium : .regular)).foregroundStyle(ink).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 6)
             if hovering { Color.clear.frame(width: 18) } else { HStack(spacing: 6) { marks(mark, elsewhere: elsewhere) } }
@@ -669,7 +823,7 @@ struct ConversationRow: View {
         .modifier(RowFill(selected: selected, hovering: hovering, cursor: cursor))
     }
 
-    private var more: some View {
+    private var moreButton: some View {
         Menu { menu } label: { Image(systemName: "ellipsis").font(.system(size: 12)) }
             .menuStyle(.button).buttonStyle(BarButtonStyle(size: CGSize(width: 24, height: 22))).menuIndicator(.hidden).fixedSize()
             .padding(.trailing, 10).help("More")
@@ -678,16 +832,29 @@ struct ConversationRow: View {
     private var menu: some View { SessionMenu(sessionId: id, place: .sidebar, onRename: { BarState.shared.renamingRow = id }) }
 
     /// The icons' column: whose it is, or that it's a terminal. A terminal among several accounts' has both.
-    private func leading(_ account: UUID?, _ record: SessionRecord?) -> some View {
+    /// Under another conversation, a line leads down from that one, and the sign stands where its words begin.
+    private func leading(_ whose: Whose?) -> some View {
         let isTerminal = model.terminals[id]?.kind == .shell || model.isTerminal(id)
         let glyph = Image(systemName: "apple.terminal").font(.system(size: 11)).foregroundStyle(Theme.inkTertiary)
+        let shown = says(whose) ? whose : nil
         return HStack(spacing: SidebarMetrics.gap) {
+            if under != nil { UnderLine(goesOn: more).stroke(Theme.line, lineWidth: 1).frame(width: SidebarMetrics.icon).padding(.vertical, -0.5).accessibilityHidden(true) }
             Group {
-                if showsAccount, let color = account.flatMap(model.account)?.color { AccountDot(color: color, size: 7) } else if isTerminal { glyph } else { Color.clear }
+                if inProject { MakerMark(maker: model.maker(of: id), size: 11).opacity(0.85) } else if let shown { WhoseSign(whose: shown) } else if isTerminal { glyph } else { Color.clear }
             }
-            .frame(width: SidebarMetrics.icon)
-            if showsAccount, isTerminal { glyph }
+            .frame(width: under == nil ? SidebarMetrics.icon : 12).padding(.leading, inProject ? 14 : 0)
+            if shown != nil, isTerminal, !inProject { glyph }
             Color.clear.frame(width: 0)
+        }
+    }
+
+    /// Whether the row says whose it is: not what the heading above says already, and among other
+    /// groups only once there's more than one it could be.
+    private func says(_ whose: Whose?) -> Bool {
+        switch whose {
+        case .agent(let maker): under != nil || maker.lane != lane
+        case .account(let account): under != nil || (lane == nil ? model.accounts.count > 1 : lane != account.id)
+        case nil: false
         }
     }
 
@@ -702,7 +869,7 @@ struct ConversationRow: View {
         } else if elsewhere {
             Image(systemName: "arrow.up.forward.app").font(.system(size: 11)).foregroundStyle(Theme.inkTertiary)
         }
-        if mark != .none { MarkIcon(mark: mark) }
+        if mark != .none { MarkIcon(mark: mark, maker: model.maker(of: id)) }
     }
 
     private func state(_ mark: ConversationMark, elsewhere: Bool) -> String {
@@ -715,13 +882,15 @@ struct ConversationRow: View {
         case .asleep: return "Asleep. Write to it and it carries on"
         case .none:
             let terminal = model.isTerminal(id)
-            if model.activity(of: id) != .stopped { return terminal ? "Terminal" : "Ready" }
+            // Another maker's program comes and goes by itself: writing opens it.
+            if model.activity(of: id) != .stopped || (!terminal && model.maker(of: id) != .claude) { return terminal ? "Terminal" : "Ready" }
             return terminal ? "Terminal, not running" : elsewhere ? "Open somewhere else now, like Terminal or the Claude app" : "Not running"
         }
     }
 
     private func helpText(_ title: String, _ record: SessionRecord?, _ mark: ConversationMark, elsewhere: Bool) -> String {
         var lines = [title, "\(state(mark, elsewhere: elsewhere)) · \(model.paths.displayPath(record?.folder ?? model.terminals[id]?.folder.path ?? ""))"]
+        if let record, record.maker != .claude { lines.append(model.whoseInFull(record) + ".") }
         if [.finished, .none].contains(mark), let outcome = model.outcome(id) { lines.append(outcome) }
         if model.sharedConversations.contains(id) { lines.append("Also open somewhere else. Close one copy.") }
         if let record, let days = model.daysLeft(record) {
@@ -737,7 +906,7 @@ struct ConversationRow: View {
 }
 
 /// A conversation's name, being changed where it stands. Return or a click elsewhere keeps it,
-/// Escape doesn't; with nothing in it, the name goes back to Claude's own.
+/// Escape doesn't; with nothing in it, the name goes back to the agent's own.
 struct RenameField: View {
     @Environment(AppModel.self) private var model
     let id: UUID
@@ -748,7 +917,7 @@ struct RenameField: View {
 
     var body: some View {
         TextField("", text: $text)
-            .prompt(model.record(id)?.kind == .terminal ? "The folder's name" : "Claude's own name for it", shown: text.isEmpty)
+            .prompt(model.record(id)?.kind == .terminal ? "The folder's name" : "\(model.maker(of: id).name)'s own name for it", shown: text.isEmpty)
             .textFieldStyle(.plain).foregroundStyle(Theme.ink).focused($focused).accessibilityLabel("Name")
             .onAppear {
                 text = model.title(of: id)
@@ -785,7 +954,11 @@ struct SidebarSnapshot: View {
             if !model.waiting.isEmpty { NeedsYouList(waiting: model.waiting).padding(8) }
             ForEach(model.accounts) { account in
                 AccountHeader(account: account, folded: false) {}.padding(.top, 8)
-                ForEach(model.ordered(account.id)) { ConversationRow(id: $0.id) {} }
+                ForEach(model.ordered(account.id)) { ConversationRow(id: $0.id, lane: account.id) {} }
+            }
+            ForEach(model.makersShown) { maker in
+                AgentHeader(maker: maker, folded: false) {}.padding(.top, 8)
+                ForEach(maker.lane.map(model.ordered) ?? []) { ConversationRow(id: $0.id, lane: maker.lane) {} }
             }
             Spacer(minLength: 0)
         }

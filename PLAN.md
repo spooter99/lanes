@@ -16,7 +16,7 @@
 - **Anthropic's rules** (code.claude.com/docs/en/legal-and-compliance, read 25 December 2026). They allow running the unmodified Claude Code in a product when each person signs in themselves, through Anthropic's own flow, and nobody resells or stands in between. Lanes keeps to that. Three things to settle, ideally by asking Anthropic:
   - Offering such a product "requires agreeing to our Commercial Terms of Service".
   - A product may not "remove, disable, or restrict any authentication method". Lanes leaves API keys out of its sessions, so that each uses its account's sign-in (§4.2). A public version should let an account use an API key instead.
-  - It may not look as if Anthropic made or endorsed it. The name and the README are clear about that; the default colours are very close to Claude's, and since 25 December 2026 the icon is Claude's own mark on black, which the owner chose to publish with. Claude Code's sign of work in a chat is the same mark (`ClaudeSpark`). Both are Anthropic's, and the licence doesn't cover them (README, "Licence"). Lanes' own icon is one command away: `make icon ICON=lanes`.
+  - It may not look as if Anthropic made or endorsed it. The name and the README are clear about that; the default colours are very close to Claude's. The icon is Lanes' own since 0.12: four lanes turning round one bright window (0.11's was Claude's mark on black; `scripts/make-icon.swift` still draws it and the one before). Claude Code's sign of work in a chat is Claude's mark (`ClaudeSpark`), and each maker's mark says which agent is at work (`MakerMark`). They're their owners' trademarks, and the licence doesn't cover them (docs/LICENCES.md).
 - **The name:** another app is already called Lanes.
 - **The licence:** MIT, since 0.11.2. Still open: the certificate for signing (AGENTS.md).
 
@@ -275,7 +275,7 @@ Read-only. Nothing in your setup was changed, and the account-2 session wasn't t
 
 ### 4.5 State at a glance
 - **Sign-in and plan:** Lanes runs `claude auth status --json` for each account. It does so when Lanes opens, after a sign-in, and every 10 minutes.
-- **Sessions:** it runs `claude agents --json` for each account every few seconds.
+- **Sessions:** it runs `claude agents --json` for each account: every few seconds for what's on screen, less often for the rest, and hardly while nobody sees Lanes.
   - Lanes gives each new session its conversation id with `--session-id`.
   - It updates the id from that list, because `/clear` starts a new one.
 - **Usage and limits:** Claude Code gives status lines the 5-hour and weekly usage and their reset times (documented).

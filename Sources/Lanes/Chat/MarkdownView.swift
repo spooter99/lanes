@@ -129,33 +129,45 @@ private struct MarkdownBlocks: View {
     @ViewBuilder private func view(_ part: MarkdownParts.Part, isLast: Bool) -> some View {
         switch part {
         case .prose(let blocks): ProseText(blocks: blocks, style: settled(isLast)).equatable().padding(.horizontal, -ProseText.side)
-        case .other(.code(let language, let code)): CodeBlock(language: language, code: code, size: style.size - 2)
-        case .other(.table(let header, let rows, let alignments)): TableBlock(header: header, rows: rows, alignments: alignments, style: style)
-        case .other(.quote(let inner)): quote(inner)
+        // Each compares itself first: with every word of a reply being written, only its last block is new.
+        case .other(.code(let language, let code)): CodeBlock(language: language, code: code, size: style.size - 2).equatable()
+        case .other(.table(let header, let rows, let alignments)): TableBlock(header: header, rows: rows, alignments: alignments, style: style).equatable()
+        case .other(.quote(let inner)): QuoteBlock(inner: inner, style: style).equatable()
         case .other(.rule): Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 6)
         case .other: EmptyView()
         }
     }
+}
 
-    private func quote(_ inner: [ChatMarkdown.Block]) -> some View {
+private struct QuoteBlock: View, Equatable {
+    let inner: [ChatMarkdown.Block]
+    let style: ProseStyle
+
+    var body: some View {
         let rtl = inner.first.map { if case .paragraph(let text) = $0 { return TextDirection.isRightToLeft(text) } else { return false } } ?? false
-        var quiet = style
-        quiet.quiet = true
-        return AnyView(MarkdownBlocks(parts: MarkdownParts.parts(inner), style: quiet))
+        let quiet = quietly
+        AnyView(MarkdownBlocks(parts: MarkdownParts.parts(inner), style: quiet))
             .padding(.leading, 14)
             .overlay(alignment: .leading) { Capsule().fill(Theme.selected).frame(width: 3) }
             .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+    }
+
+    private var quietly: ProseStyle {
+        var style = style
+        style.quiet = true
+        return style
     }
 }
 
 // MARK: Tables
 
 /// A table as wide as what's in it: small ones stay small, and long cells wrap when there isn't room.
-private struct TableBlock: View {
+private struct TableBlock: View, Equatable {
     let header: [String]
     let rows: [[String]]
     let alignments: [ChatMarkdown.Alignment]
     let style: ProseStyle
+    nonisolated static func == (a: TableBlock, b: TableBlock) -> Bool { a.style == b.style && a.header == b.header && a.rows == b.rows && a.alignments == b.alignments }
     @State private var all = false
     @State private var hovering = false
     private static let most = 40
@@ -334,10 +346,11 @@ enum InlineMarkdown {
 }
 
 /// Code, with its language and, under the pointer, Copy. Always left to right.
-struct CodeBlock: View {
+struct CodeBlock: View, Equatable {
     let language: String
     let code: String
     var size: CGFloat = 12
+    nonisolated static func == (a: CodeBlock, b: CodeBlock) -> Bool { a.language == b.language && a.size == b.size && a.code == b.code }
     @State private var hovering = false
     @State private var all = false
     private static let most = 200, widest = 2_000

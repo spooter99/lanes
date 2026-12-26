@@ -12,7 +12,7 @@ struct Greeting: View {
     var body: some View {
         GeometryReader { page in
             let small = page.size.width < 620
-            Text(loading ? "" : model.folder(of: chat.id).map { "What's next for \($0.folderName)?" } ?? "What's next?")
+            Text(loading ? "" : model.project(model.record(chat.id)?.project) != nil ? "What should this chat do?" : model.folder(of: chat.id).map { "What's next for \($0.folderName)?" } ?? "What's next?")
                 .font(Theme.greeting(small ? 21 : 30)).foregroundStyle(Theme.ink)
                 .multilineTextAlignment(.center).lineLimit(2)
                 .padding(.horizontal, 24).padding(.bottom, small ? 16 : 24)

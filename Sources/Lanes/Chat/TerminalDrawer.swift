@@ -6,6 +6,7 @@ import LanesCore
 /// question (`QuestionCard`), else, and for its other screens, the real terminal, showing as much
 /// as the question takes. Either way what you press goes straight to Claude Code.
 struct TerminalDrawer: View {
+    @Environment(AppModel.self) private var model
     let chat: ChatStore
     let session: TerminalSession
     let activity: ConversationActivity
@@ -45,7 +46,7 @@ struct TerminalDrawer: View {
                 QuestionTerminal(session: session, whole: whole, desk: desk, field: { [weak chat] in chat?.field }, height: $height, listening: $listening)
                     .id(session.id).frame(height: native == nil ? height : 1)
                     .opacity(native == nil && desk.looked ? 1 : 0).allowsHitTesting(native == nil).accessibilityHidden(native != nil)
-                if let native { QuestionCard(desk: desk, asked: native, titled: isTitled, room: 190) }
+                if let native { QuestionCard(desk: desk, asked: named(native), titled: isTitled, room: 190) }
             }
             keys(native).padding(.horizontal, 14).frame(height: 32)
         }
@@ -69,9 +70,9 @@ struct TerminalDrawer: View {
                 key("return", asked?.goOn != nil ? "tick" : activity.needsYou || starting ? "answer" : "open")
                 key("esc", activity.needsYou ? "say no" : "leave")
             } else if asked != nil {
-                Text("Click an answer, or the card to use the keyboard.")
+                ViewThatFits(in: .horizontal) { Text("Click an answer, or the card to use the keyboard."); Text("Click an answer") }.lineLimit(1)
             } else {
-                Text(activity.needsYou ? "Click the question to answer it with the keyboard." : "Click it to use the keyboard there.")
+                Text(activity.needsYou ? "Click the question to answer it with the keyboard." : "Click it to use the keyboard there.").lineLimit(1)
             }
             Spacer(minLength: 0)
             if starting { Text("Choose Yes if the files in this folder are yours.").lineLimit(1) }
@@ -96,12 +97,20 @@ struct TerminalDrawer: View {
     }
 
     /// What it's about: as the question itself says, else the step that's waiting.
+    /// With the names of a project's chats, where its agent only has their ids.
+    private func named(_ asked: ScreenQuestion) -> ScreenQuestion {
+        var asked = asked
+        asked.heading = asked.heading.map { model.naming($0, in: chat.id) }
+        asked.code = asked.code.map { model.naming($0, in: chat.id) }
+        return asked
+    }
+
     private var kind: ToolCall.Kind? { native.flatMap { Self.kinds[$0.heading.first ?? ""] } ?? step?.kind }
     private static let kinds: [String: ToolCall.Kind] = ["Bash command": .command, "Edit file": .edit, "Create file": .write, "Overwrite file": .write, "Read file": .read]
     private static let trust = "Trust this folder?", folder = "Add directory to workspace"
 
     /// The title already says what kind of thing is asked about.
-    private var isTitled: Bool { native.map { Self.kinds[$0.heading.first ?? ""] != nil || [Self.trust, Self.folder].contains($0.heading.first) } ?? false }
+    private var isTitled: Bool { native.map { Self.kinds[$0.heading.first ?? ""] != nil || [Self.trust, Self.folder].contains($0.heading.first) || LeadTools.asked(on: $0.heading) != nil } ?? false }
 
     private var symbol: String {
         guard case .needsYou(let what) = activity else { return "terminal" }
@@ -114,6 +123,7 @@ struct TerminalDrawer: View {
         guard case .needsYou(let what) = activity else { return starting ? "Claude Code asks something first" : "Claude Code" }
         switch what {
         case "Needs permission":
+            if let wants = native.flatMap({ LeadTools.asked(on: $0.heading) }) { return "Claude wants to " + wants.prefix(1).lowercased() + wants.dropFirst() }
             switch kind {
             case .command: return "Claude wants to run a command"
             case .edit: return "Claude wants to change a file"
@@ -235,7 +245,7 @@ private final class QuestionView: NSView {
         }
         // A question changes as it's answered: look again a few times a second while it's up.
         timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, NSApp.occlusionState.contains(.visible) { self.look(settled: true) } }
+            MainActor.assumeIsolated { if let self, NSApp.isSeen { self.look(settled: true) } }
         }
     }
 

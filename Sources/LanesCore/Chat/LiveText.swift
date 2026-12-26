@@ -41,11 +41,11 @@ public struct LiveText: Equatable, Sendable {
 
     /// The first `count` characters, ending at a word, with marks that are still open closed: "**Pay n" reads "**Pay**".
     public static func upTo(_ count: Int, of text: String) -> String {
-        guard count < text.count else { return text }
-        var part = String(text.prefix(max(0, count)))
-        if let space = part.lastIndex(where: \.isWhitespace) { part = String(part[..<space]) } else { return "" }
+        guard let end = text.index(text.startIndex, offsetBy: max(0, count), limitedBy: text.endIndex), end < text.endIndex else { return text }
+        guard let space = text[..<end].lastIndex(where: \.isWhitespace) else { return "" }
+        let part = String(text[..<space])
         // Inside a block of code every mark is just a character.
-        if part.components(separatedBy: "```").count % 2 == 0 { return part }
+        if part.fences % 2 == 1 { return part }
         let start = part.lastIndex(where: \.isNewline).map { part.index(after: $0) } ?? part.startIndex
         var line = String(part[start...])
         // A link shows once it's whole.
@@ -57,8 +57,16 @@ public struct LiveText: Equatable, Sendable {
         return String(part[..<start]) + line
     }
 
-    /// How many more characters to show, one tick after another: a steady pace, faster the further behind.
-    public static func pace(behind: Int, isFinal: Bool) -> Int {
-        max(5, behind / (isFinal ? 7 : 16))
+    /// How often more of it shows, in seconds, while that's little work.
+    public static let tick = 0.06
+
+    /// How long some words stay before the next ones: longer where drawing them is much work (a very long chat, four
+    /// side by side, a slow Mac), so that it never takes more than about a fifth of a core. `work` is what they took.
+    public static func rest(after work: Double, isSaving: Bool) -> Double { min(0.25, max(isSaving ? tick * 2 : tick, work * 5)) }
+
+    /// How many more characters to show after that long: a steady pace, faster the further behind.
+    public static func pace(behind: Int, isFinal: Bool, after rest: Double = tick) -> Int {
+        let ticks = rest / tick
+        return max(Int(5 * ticks), Int(Double(behind) * (1 - pow(isFinal ? 6 / 7 : 15 / 16, ticks))))
     }
 }

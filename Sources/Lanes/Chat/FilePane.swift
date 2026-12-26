@@ -22,7 +22,7 @@ struct FilePane: View {
 
     var body: some View {
         let kind = FileKind(link)
-        let url = link.path.map { URL(fileURLWithPath: $0) }
+        let url = link.path.map { URL(fileURLWithPath: CopyFolder.found($0)) }
         VStack(spacing: 0) {
             PaneBar(chat: chat, content: content) {
                 if kind == .picture, let url, let size = PictureSize.of(url, modified) {
@@ -42,10 +42,10 @@ struct FilePane: View {
                     Color.clear
                 }
             case .missing:
-                PaneMessage(title: "This file isn't there any more", detail: "It was moved, renamed or deleted since Claude used it.") {}
+                PaneMessage(title: "This file isn't there any more", detail: "It was moved, renamed or deleted since it was used here.") {}
             case .folder:
                 PaneMessage(icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) }, title: link.title, detail: "This is a folder.") {
-                    if let url { Button("Show in Finder") { NSWorkspace.shared.open(url) } }
+                    if let url { Button("Show in Finder") { OpenIn.finder(url) } }
                 }
             case .there: if let url { viewer(kind, url) }
             }
@@ -73,7 +73,7 @@ struct FilePane: View {
         Menu {
             if let page = link.url { Button("Open on claude.ai") { model.openChatLink(page, from: chat.id) } }
             if let url {
-                Button(FileKind(link) == .page ? "Open in the Browser" : "Open in \(OpenIn.defaultApp(for: url) ?? "Its Usual App")") { NSWorkspace.shared.open(url) }
+                if !OpenIn.starts(url) { Button(FileKind(link) == .page ? "Open in the Browser" : "Open in \(OpenIn.defaultApp(for: url) ?? "Its Usual App")") { NSWorkspace.shared.open(url) } }
                 let editors = OpenIn.editors()
                 if !editors.isEmpty { Menu("Open With") { ForEach(editors) { editor in Button(editor.name) { OpenIn.open(url, with: editor.app) } } } }
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -94,6 +94,11 @@ struct FilePane: View {
             WebPreview(file: url, version: modified ?? .distantPast, reloads: reloads) { model.openChatLink($0, from: chat.id) }
         case .document where !showCode: ScrollView { Article(text: text, size: 15) }
         case .table where !showCode: TableFile(text: text, separator: url.pathExtension.lowercased() == "tsv" ? "\t" : ",").equatable()
+        case .picture where CGImageSourceCreateWithURL(url as CFURL, nil).map(PictureRoom.isHuge) == true:
+            PaneMessage(icon: NSWorkspace.shared.icon(forFile: url.path), title: "This picture is too big to show here", detail: "Another app on this Mac can open it.") {
+                Button("Open in \(OpenIn.defaultApp(for: url) ?? "Another App")") { NSWorkspace.shared.open(url) }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
         case .picture: PictureView(url: url, version: modified)
         case .pdf: PDFPreview(url: url).id(modified)
         case .other: QuickLook(url: url).id(modified)
@@ -101,8 +106,8 @@ struct FilePane: View {
             if text.isEmpty {
                 let empty = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize == 0
                 PaneMessage(icon: NSWorkspace.shared.icon(forFile: url.path), title: empty ? "This file is empty" : "Lanes can't show this kind of file",
-                            detail: empty ? "What Claude writes in it will show here." : "Another app on this Mac may know how.") {
-                    if !empty { Button("Open in \(OpenIn.defaultApp(for: url) ?? "Another App")") { NSWorkspace.shared.open(url) } }
+                            detail: empty ? "What's written in it will show here." : "Another app on this Mac may know how.") {
+                    if !empty, !OpenIn.starts(url) { Button("Open in \(OpenIn.defaultApp(for: url) ?? "Another App")") { NSWorkspace.shared.open(url) } }
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
             } else {

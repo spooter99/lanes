@@ -47,6 +47,8 @@ public struct Preferences: Codable, Equatable, Sendable {
     public var dockBadge = true
     /// How much of Claude's work a chat shows, as in Claude's app.
     public var chatDetail = ChatDetail.normal
+    /// The other makers' agents: what each starts with, by maker.
+    public var makers: [String: MakerSettings] = [:]
     /// How the sidebar groups and orders conversations.
     public var sidebar = SidebarArrangement()
 
@@ -114,7 +116,7 @@ public struct Preferences: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case shareSourcePath, claudePathOverride, resumeSessionsOnLaunch, keepAwake, optionAsMeta,
              terminalFontSize, chatFontSize, appearance, settingsSharingVerified, palette, openAsChat, sleepAfterHours, keepDays, searchInside, keepSessions,
-             claude, notifyWaiting, notifyFinished, notifySound, dockBadge, chatDetail, sidebar
+             claude, notifyWaiting, notifyFinished, notifySound, dockBadge, chatDetail, makers, sidebar
     }
 
     public init(from decoder: Decoder) throws {
@@ -141,6 +143,7 @@ public struct Preferences: Codable, Equatable, Sendable {
         notifySound = (try? c.decode(Bool.self, forKey: .notifySound)) ?? d.notifySound
         dockBadge = (try? c.decode(Bool.self, forKey: .dockBadge)) ?? d.dockBadge
         chatDetail = (try? c.decode(ChatDetail.self, forKey: .chatDetail)) ?? d.chatDetail
+        makers = (try? c.decode([String: MakerSettings].self, forKey: .makers)) ?? d.makers
         sidebar = (try? c.decode(SidebarArrangement.self, forKey: .sidebar)) ?? d.sidebar
     }
 
