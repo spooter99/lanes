@@ -2,6 +2,9 @@ import Foundation
 import Testing
 @testable import LanesCore
 
+/// GitHub's Macs have three cores and start every test at once, so a program can take a while to get its turn.
+let patience: Double = ProcessInfo.processInfo.environment["CI"] == nil ? 1 : 4
+
 /// What a program says, kept as it comes.
 actor CodexEar {
     private(set) var heard: [MakerEvent] = []
@@ -26,7 +29,7 @@ actor CodexEar {
     /// The next event that fits, from where the last one was found.
     @discardableResult
     func next(_ what: String, within seconds: Double = 30, where fits: @Sendable (MakerEvent) -> Bool) async throws -> MakerEvent {
-        let end = Date().addingTimeInterval(seconds)
+        let end = Date().addingTimeInterval(seconds * patience)
         while Date() < end {
             while read < heard.count {
                 read += 1

@@ -139,7 +139,7 @@ final class ACPFollowed: @unchecked Sendable {
     }
 
     func wait(_ what: String, _ seconds: Double = 25, until isThere: (ACPChat) -> Bool) async throws {
-        let end = Date().addingTimeInterval(seconds)
+        let end = Date().addingTimeInterval(seconds * patience)
         while !isThere(chat) {
             try #require(Date() < end, "waited for \(what); it had \(chat.events.suffix(6))")
             try await Task.sleep(nanoseconds: 30_000_000)
